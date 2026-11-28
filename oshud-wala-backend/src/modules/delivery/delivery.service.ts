@@ -1,13 +1,88 @@
-import { RoleName } from '@prisma/client';
+import { PrismaClient, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './delivery.repository';
 import { decryptOtp } from './delivery.crypto';
+import { enqueueNotification } from '../notification/notification.queue';
+
+const prisma = new PrismaClient();
 
 type Actor = { id: string; role: RoleName };
 
+// Helper: Safely resolve patientId & orderNumber from delivery/order result
+const resolveOrderMeta = async (result: any) => {
+    const directOrder = result?.order || result;
+    const orderId = directOrder?.orderId || directOrder?.id || result?.orderId;
+    let patientId = directOrder?.patientId || result?.patientId;
+    let orderNumber = directOrder?.orderNumber || result?.orderNumber;
+
+    if (orderId && (!patientId || !orderNumber)) {
+        const order = await prisma.order.findUnique({
+            where: { id: orderId },
+            select: { id: true, orderNumber: true, patientId: true },
+        });
+        if (order) {
+            patientId = patientId || order.patientId;
+            orderNumber = orderNumber || order.orderNumber;
+        }
+    }
+
+    return { orderId, patientId, orderNumber: orderNumber || orderId || '' };
+};
+
 export const assignDeliveries = async (riderId: string, orderIds: string[], actor: Actor) => {
     const uniqueOrderIds = Array.from(new Set(orderIds));
-    return await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
+    const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
+
+    try {
+        const orders = await prisma.order.findMany({
+            where: { id: { in: uniqueOrderIds } },
+            select: { id: true, orderNumber: true, patientId: true },
+        });
+
+        // 1. Notify Rider about assigned deliveries
+        const orderNumbers = orders.map((o) => `#${o.orderNumber}`).join(', ');
+        await enqueueNotification({
+            userId: riderId,
+            category: 'DELIVERY',
+            eventType: 'DELIVERY_ASSIGNED',
+            title:
+                uniqueOrderIds.length > 1
+                    ? `${uniqueOrderIds.length} New Deliveries Assigned`
+                    : `New Delivery Assigned ${orderNumbers}`,
+            body: `You have been assigned ${uniqueOrderIds.length} order(s) (${orderNumbers || 'check dashboard'}) for pickup and delivery.`,
+            data: {
+                orderIds: uniqueOrderIds,
+                link: '/rider/deliveries',
+            },
+            priority: 'HIGH',
+        });
+
+        // 2. Notify each Patient that a Rider has been assigned
+        await Promise.allSettled(
+            orders
+                .filter((o) => o.patientId)
+                .map((o) =>
+                    enqueueNotification({
+                        userId: o.patientId,
+                        category: 'DELIVERY',
+                        eventType: 'ORDER_RIDER_ASSIGNED',
+                        title: `Delivery Rider Assigned #${o.orderNumber}`,
+                        body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
+                        data: {
+                            orderId: o.id,
+                            orderNumber: o.orderNumber,
+                            status: 'RIDER_ASSIGNED',
+                            link: `/orders?order=${o.id}`,
+                        },
+                        priority: 'HIGH',
+                    })
+                )
+        );
+    } catch (err) {
+        console.warn('assignDeliveries notification warning:', err);
+    }
+
+    return result;
 };
 
 export const getOrderPickupQr = async (orderId: string, actor: Actor) => {
@@ -19,11 +94,60 @@ export const getMyDeliveries = async (riderId: string, actor: Actor) => {
 };
 
 export const scanPickupQr = async (qrToken: string, actor: Actor) => {
-    return await repo.scanPickupQrTx(qrToken, actor.id, actor);
+    const result: any = await repo.scanPickupQrTx(qrToken, actor.id, actor);
+
+    try {
+        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
+        if (patientId) {
+            await enqueueNotification({
+                userId: patientId,
+                category: 'DELIVERY',
+                eventType: 'ORDER_OUT_FOR_DELIVERY',
+                title: `Out for Delivery #${orderNumber}`,
+                body: 'Your delivery rider has picked up your medicines from the pharmacy and is on the way!',
+                data: {
+                    orderId,
+                    orderNumber,
+                    status: 'OUT_FOR_DELIVERY',
+                    link: `/orders?order=${orderId}`,
+                },
+                priority: 'HIGH',
+            });
+        }
+    } catch (err) {
+        console.warn('scanPickupQr notification warning:', err);
+    }
+
+    return result;
 };
 
 export const markArrived = async (deliveryId: string, actor: Actor) => {
-    return await repo.markArrivedAndGenerateOtpTx(deliveryId, actor.id, actor);
+    const result: any = await repo.markArrivedAndGenerateOtpTx(deliveryId, actor.id, actor);
+
+    try {
+        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
+        if (patientId) {
+            await enqueueNotification({
+                userId: patientId,
+                category: 'DELIVERY',
+                eventType: 'RIDER_ARRIVED',
+                title: `Rider Arrived at Your Location #${orderNumber}`,
+                body: 'Your delivery partner has arrived. Please open your order to share the delivery OTP.',
+                data: {
+                    orderId,
+                    orderNumber,
+                    deliveryId,
+                    status: 'ARRIVED',
+                    link: `/orders?order=${orderId}`,
+                },
+                priority: 'HIGH',
+            });
+        }
+    } catch (err) {
+        console.warn('markArrived notification warning:', err);
+    }
+
+    return result;
 };
 
 export const getCustomerDeliveryOtp = async (orderId: string, customerId: string) => {
@@ -37,6 +161,36 @@ export const getCustomerDeliveryOtp = async (orderId: string, customerId: string
     };
 };
 
-export const completeDelivery = async (deliveryId: string, otp: string, actor: Actor, paymentMethod?: string) => {
-    return await repo.completeDeliveryWithOtpTx(deliveryId, actor.id, otp, actor, paymentMethod);
+export const completeDelivery = async (
+    deliveryId: string,
+    otp: string,
+    actor: Actor,
+    paymentMethod?: string
+) => {
+    const result: any = await repo.completeDeliveryWithOtpTx(deliveryId, actor.id, otp, actor, paymentMethod);
+
+    try {
+        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
+        if (patientId) {
+            await enqueueNotification({
+                userId: patientId,
+                category: 'DELIVERY',
+                eventType: 'ORDER_DELIVERED',
+                title: `Order Delivered #${orderNumber}`,
+                body: 'Your medicines have been delivered successfully. Thank you for choosing Oshud Wala!',
+                data: {
+                    orderId,
+                    orderNumber,
+                    deliveryId,
+                    status: 'DELIVERED',
+                    link: `/orders?order=${orderId}`,
+                },
+                priority: 'NORMAL',
+            });
+        }
+    } catch (err) {
+        console.warn('completeDelivery notification warning:', err);
+    }
+
+    return result;
 };

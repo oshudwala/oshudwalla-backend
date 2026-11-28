@@ -3,11 +3,11 @@ import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './prescription.repository';
 import { PRESCRIPTION_CLEANUP_DELAY_MS, schedulePrescriptionImageCleanup } from './prescription.cleanup';
+import { enqueueNotification } from '../notification/notification.queue';
 
 type Actor = { id: string; role: RoleName };
 
 export const submitPrescription = async (body: any, actor: Actor) => {
-    // If pharmacyId is explicitly passed and active, use it; otherwise route automatically to Primary Pharmacy
     let targetPharmacyId = body.pharmacyId || null;
     if (targetPharmacyId) {
         const ph = await repo.findPharmacyById(targetPharmacyId);
@@ -36,27 +36,32 @@ export const submitPrescription = async (body: any, actor: Actor) => {
         body.files.map((f: any) => f.storageKey)
     );
 
-    // Create in-app notification for pharmacy staff
+    // Notify pharmacy staff via DB + WebSocket + Android FCM
     try {
         const staff = await prisma.pharmacyStaff.findMany({
             where: { pharmacyId: targetPharmacyId, isActive: true },
             select: { userId: true },
         });
-        for (const s of staff) {
-            await prisma.notification.create({
-                data: {
+        await Promise.allSettled(
+            staff.map((s) =>
+                enqueueNotification({
                     userId: s.userId,
                     category: 'PRESCRIPTION',
                     eventType: 'PRESCRIPTION_SUBMITTED',
                     title: `New Prescription Awaiting Audit (#${created.prescriptionNumber})`,
                     body: `Patient submitted prescription #${created.prescriptionNumber} for pharmacist audit & verification.`,
-                    data: { prescriptionId: created.id, prescriptionNumber: created.prescriptionNumber, link: '/pharmacy/prescriptions' },
+                    data: {
+                        prescriptionId: created.id,
+                        prescriptionNumber: created.prescriptionNumber,
+                        link: '/pharmacy/prescriptions',
+                    },
                     priority: 'HIGH',
-                    dedupeKey: `rx_sub_${created.id}_${s.userId}`,
-                },
-            }).catch(() => {});
-        }
-    } catch (e) {}
+                })
+            )
+        );
+    } catch (err) {
+        console.warn('submitPrescription notification warning:', err);
+    }
 
     return created;
 };
@@ -68,7 +73,6 @@ export const getMyPrescriptions = async (patientId: string) => {
 export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor) => {
     const primary = await repo.findPrimaryMedicinePharmacy();
     if (primary && primary.id !== pharmacyId && actor.role !== 'SUPER_ADMIN') {
-        // Prescriptions route exclusively to the primary pharmacy
         return [];
     }
     if (actor.role !== 'SUPER_ADMIN') {
@@ -85,7 +89,6 @@ export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
         return await repo.listAllPrescriptions();
     }
 
-    // Role is PHARMACY: Check which pharmacy this user is linked to
     const staff = await repo.findStaffPharmacyByUserId(actor.id);
     const pharmacyId = staff?.pharmacyId;
 
@@ -93,7 +96,6 @@ export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
         return await repo.listPharmacyPrescriptions(pharmacyId);
     }
 
-    // Fallback: if staff link wasn't explicit, but primary pharmacy exists, return primary
     if (primary) {
         return await repo.listPharmacyPrescriptions(primary.id);
     }
@@ -120,5 +122,37 @@ export const reviewPrescription = async (
         throw new ApiError(400, `Prescription is already ${existing.status}`);
     }
 
-    return await repo.reviewPrescriptionTx(existing, status, rejectionReason ? String(rejectionReason).trim() : null, actor);
+    const cleanReason = rejectionReason ? String(rejectionReason).trim() : null;
+    const reviewed = await repo.reviewPrescriptionTx(existing, status, cleanReason, actor);
+
+    // Notify Patient about Prescription Verification / Rejection
+    try {
+        if (existing.patientId) {
+            const isVerified = status === 'VERIFIED';
+            await enqueueNotification({
+                userId: existing.patientId,
+                category: 'PRESCRIPTION',
+                eventType: `PRESCRIPTION_${status}`,
+                title: isVerified
+                    ? `Prescription Approved #${existing.prescriptionNumber}`
+                    : `Prescription Update #${existing.prescriptionNumber}`,
+                body: isVerified
+                    ? 'Your prescription has been verified by the pharmacist. You can now proceed with your medicine order.'
+                    : cleanReason
+                      ? `Your prescription was not approved: ${cleanReason}`
+                      : `Your prescription status has been updated to ${status}.`,
+                data: {
+                    prescriptionId: existing.id,
+                    prescriptionNumber: existing.prescriptionNumber,
+                    status,
+                    link: '/prescriptions',
+                },
+                priority: 'HIGH',
+            });
+        }
+    } catch (err) {
+        console.warn('reviewPrescription notification warning:', err);
+    }
+
+    return reviewed;
 };
