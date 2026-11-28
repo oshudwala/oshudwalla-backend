@@ -56,14 +56,9 @@ export const getRiderCashSummary = async (riderId: string) => {
 
     // STRICT COD FILTERING: Only count cash collections for orders where paymentMethod is COD (never UPI/ONLINE)
     // Strictly isolate this rider's collections; never fetch other riders' collections
-    const collections = whereClause
+    const rawCollections = whereClause
         ? await prisma.cashCollection.findMany({
-              where: {
-                  ...whereClause,
-                  order: {
-                      paymentMethod: 'COD',
-                  },
-              },
+              where: whereClause,
               orderBy: { collectedAt: 'desc' },
               include: {
                   order: {
@@ -79,6 +74,15 @@ export const getRiderCashSummary = async (riderId: string) => {
               },
           })
         : [];
+    
+    // Strictly filter out any UPI/ONLINE orders: only true COD collections add to physical cash in hand
+    const collections = rawCollections.filter((c) => {
+        const addrMethod = ((c.order?.deliveryAddress as any)?.paymentMethod || '').trim().toUpperCase();
+        if (addrMethod === 'UPI' || addrMethod === 'ONLINE') return false;
+        const oMethod = (c.order?.paymentMethod || '').trim().toUpperCase();
+        if (oMethod === 'UPI' || oMethod === 'ONLINE') return false;
+        return true;
+    });
 
     // Strictly isolate this rider's deposits; never fetch other riders' deposits
     const deposits = whereClause
