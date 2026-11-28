@@ -32,10 +32,11 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
     const uniqueOrderIds = Array.from(new Set(orderIds));
     const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
 
-    // Instant non-blocking parallel push to Rider + Patient (DB + Socket.io + Android FCM)
+    // Instant non-blocking parallel push -> Rider + User (Patient) du-jonei <1 sec-e pabe
     void (async () => {
         try {
             const targetRiderUserId: string = result.riderUserId;
+            const riderName: string = result.riderName || 'Delivery Partner';
             const orders: Array<{ id: string; orderNumber: string; patientId: string | null }> =
                 result.assignedOrders || [];
 
@@ -43,7 +44,7 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
             console.log(`🛵 [AssignDelivery] riderUserId=${targetRiderUserId} | orders=${orderNumbers}`);
 
             await Promise.allSettled([
-                // 1. Notify Rider
+                // 1. Rider-er kache notification
                 targetRiderUserId
                     ? enqueueNotification({
                           userId: targetRiderUserId,
@@ -59,7 +60,7 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
                       })
                     : Promise.resolve(),
 
-                // 2. Notify each Patient
+                // 2. User (Patient)-er kache notification (Rider assigned hoyeche)
                 ...orders
                     .filter((o) => o.patientId)
                     .map((o) =>
@@ -67,11 +68,12 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
                             userId: o.patientId as string,
                             category: 'DELIVERY',
                             eventType: 'ORDER_RIDER_ASSIGNED',
-                            title: `Delivery Rider Assigned #${o.orderNumber || o.id}`,
-                            body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
+                            title: `Rider Assigned #${o.orderNumber || o.id}`,
+                            body: `${riderName} has been assigned to deliver your order #${o.orderNumber || o.id}.`,
                             data: {
                                 orderId: o.id,
                                 orderNumber: o.orderNumber,
+                                riderName,
                                 status: 'RIDER_ASSIGNED',
                                 link: `/orders?order=${o.id}`,
                             },
