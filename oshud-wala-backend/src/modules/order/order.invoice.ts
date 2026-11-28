@@ -97,7 +97,8 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     const subtotalRs = (order.subtotalPaise / 100).toFixed(2);
     const discountRs = (order.couponDiscountPaise / 100).toFixed(2);
     const deliveryRs = order.deliveryFeePaise === 0 ? 'FREE' : `₹${(order.deliveryFeePaise / 100).toFixed(2)}`;
-    const packagingRs = '₹6.00';
+    const packagingNum = Number(order.packageFee ?? order.packagingFee ?? 6);
+    const packagingRs = `₹${packagingNum.toFixed(2)}`;
     const totalRs = (order.totalPaise / 100).toFixed(2);
 
     doc.fillColor('#374151').fontSize(9).font('Helvetica')
@@ -113,21 +114,22 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     }
 
     doc.fillColor('#374151').font('Helvetica')
-        .text('Packaging Fee (Fixed):', summaryX, currentY)
+        .text('Package Fee:', summaryX, currentY)
         .text(packagingRs, 470, currentY, { width: 75, align: 'right' });
     currentY += 15;
 
     const subtotalNum = Number(subtotalRs) || 0;
-    const platformFeeRs =
+    const defaultPlatformFee =
         subtotalNum <= 0 ? 0 :
         subtotalNum < 999 ? 9 :
         subtotalNum < 1999 ? 12 :
         subtotalNum < 2999 ? 15 :
         subtotalNum < 3999 ? 20 :
         subtotalNum < 5000 ? 25 : 30;
+    const platformFeeRs = Number(order.platformFee ?? defaultPlatformFee);
 
     doc.fillColor('#374151').font('Helvetica')
-        .text('Platform Fee (Tiered):', summaryX, currentY)
+        .text('Platform Fee:', summaryX, currentY)
         .text(`₹${platformFeeRs.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
     currentY += 15;
 

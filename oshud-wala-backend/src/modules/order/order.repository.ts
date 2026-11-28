@@ -398,6 +398,7 @@ export const formatSingleOrder = (o: any) => {
         subtotal,
         deliveryFee,
         packagingFee,
+        packageFee: packagingFee,
         platformFee,
         grossBill,
         netEarning,

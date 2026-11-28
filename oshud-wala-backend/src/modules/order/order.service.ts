@@ -277,5 +277,20 @@ export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
             }
         }
     }
-    return order;
+    const subtotal = Number(order.subtotalPaise || 0) / 100;
+    const packagingFee = 6;
+    const platformFee =
+        subtotal <= 0 ? 0 :
+        subtotal < 999 ? 9 :
+        subtotal < 1999 ? 12 :
+        subtotal < 2999 ? 15 :
+        subtotal < 3999 ? 20 :
+        subtotal < 5000 ? 25 : 30;
+
+    return {
+        ...order,
+        packageFee: packagingFee,
+        packagingFee,
+        platformFee,
+    };
 };
