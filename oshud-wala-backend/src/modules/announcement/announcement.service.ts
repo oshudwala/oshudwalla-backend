@@ -1,5 +1,6 @@
 import { ApiError } from '../../utils/apiError';
 import * as announcementRepo from './announcement.repository';
+import { emitToRoles } from '../../config/socket';
 
 type Actor = announcementRepo.Actor;
 
@@ -16,7 +17,7 @@ export const createAnnouncement = async (body: any, actor: Actor) => {
     const uniqueRoles = Array.from(new Set<string>(body.targetRoles ?? ['ALL']));
 
     try {
-        return await announcementRepo.createAnnouncementWithAudit(
+        const created = await announcementRepo.createAnnouncementWithAudit(
             {
                 title: String(body.title).trim(),
                 message: String(body.message).trim(),
@@ -28,6 +29,13 @@ export const createAnnouncement = async (body: any, actor: Actor) => {
             },
             actor
         );
+
+        // Real-time WebSocket broadcast to target roles (or ALL)
+        if (created.isActive) {
+            emitToRoles(created.targetRoles, 'announcement_created', created);
+        }
+
+        return created;
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Create announcement error:', error);
@@ -50,7 +58,13 @@ export const updateAnnouncement = async (id: string, body: any, actor: Actor) =>
     }
 
     try {
-        return await announcementRepo.updateAnnouncementWithAudit(id, existing, data, actor);
+        const updated = await announcementRepo.updateAnnouncementWithAudit(id, existing, data, actor);
+
+        // Broadcast update to both old and new target roles so UI stays in sync
+        const affectedRoles = Array.from(new Set([...(existing.targetRoles || []), ...(updated.targetRoles || [])]));
+        emitToRoles(affectedRoles, 'announcement_updated', updated);
+
+        return updated;
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Update announcement error:', error);
@@ -63,7 +77,12 @@ export const deleteAnnouncement = async (id: string, actor: Actor) => {
     if (!existing) throw new ApiError(404, 'Announcement not found');
 
     try {
-        return await announcementRepo.deleteAnnouncementWithAudit(existing, actor);
+        const result = await announcementRepo.deleteAnnouncementWithAudit(existing, actor);
+
+        // Notify clients to remove the deleted announcement immediately
+        emitToRoles(existing.targetRoles || ['ALL'], 'announcement_deleted', { id });
+
+        return result;
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Delete announcement error:', error);
