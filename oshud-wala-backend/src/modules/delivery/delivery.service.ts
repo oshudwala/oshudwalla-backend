@@ -32,61 +32,74 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
     const uniqueOrderIds = Array.from(new Set(orderIds));
     const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
 
-    try {
-        // Resolve exact User.id of the rider (works whether riderId is User.id or RiderProfile.id)
-        const riderProfile = await prisma.riderProfile.findFirst({
-            where: { OR: [{ userId: riderId }, { id: riderId }] },
-            select: { userId: true },
-        });
-        const targetRiderUserId = riderProfile?.userId || riderId;
+    // Non-blocking parallel push -> API instant return korbe ar Rider + Patient <1 sec-e pabe
+    void (async () => {
+        try {
+            const [riderProfile, orders] = await Promise.all([
+                prisma.riderProfile.findFirst({
+                    where: { OR: [{ userId: riderId }, { id: riderId }] },
+                    select: { id: true, userId: true },
+                }),
+                prisma.order.findMany({
+                    where: { id: { in: uniqueOrderIds } },
+                    select: { id: true, orderNumber: true, patientId: true },
+                }),
+            ]);
 
-        const orders = await prisma.order.findMany({
-            where: { id: { in: uniqueOrderIds } },
-            select: { id: true, orderNumber: true, patientId: true },
-        });
+            let targetRiderUserId = riderProfile?.userId || riderId;
+            if (!riderProfile?.userId) {
+                const firstDelivery = Array.isArray(result) ? result[0] : result?.deliveries?.[0];
+                if (firstDelivery?.riderId) {
+                    const fallback = await prisma.riderProfile.findFirst({
+                        where: { OR: [{ userId: firstDelivery.riderId }, { id: firstDelivery.riderId }] },
+                        select: { userId: true },
+                    });
+                    targetRiderUserId = fallback?.userId || firstDelivery.riderId;
+                }
+            }
 
-        // 1. Notify Rider about assigned deliveries
-        const orderNumbers = orders.map((o) => `#${o.orderNumber}`).join(', ');
-        await enqueueNotification({
-            userId: targetRiderUserId,
-            category: 'DELIVERY',
-            eventType: 'DELIVERY_ASSIGNED',
-            title:
-                uniqueOrderIds.length > 1
-                    ? `${uniqueOrderIds.length} New Deliveries Assigned`
-                    : `New Delivery Assigned ${orderNumbers}`,
-            body: `You have been assigned ${uniqueOrderIds.length} order(s) (${orderNumbers || 'check dashboard'}) for pickup and delivery.`,
-            data: {
-                orderIds: uniqueOrderIds,
-                link: '/rider/deliveries',
-            },
-            priority: 'HIGH',
-        });
+            const orderNumbers = orders.map((o) => `#${o.orderNumber}`).join(', ');
+            console.log(`🛵 [AssignDelivery] riderUserId=${targetRiderUserId} | orders=${orderNumbers}`);
 
-        // 2. Notify each Patient that a Rider has been assigned
-        await Promise.allSettled(
-            orders
-                .filter((o) => o.patientId)
-                .map((o) =>
-                    enqueueNotification({
-                        userId: o.patientId,
-                        category: 'DELIVERY',
-                        eventType: 'ORDER_RIDER_ASSIGNED',
-                        title: `Delivery Rider Assigned #${o.orderNumber}`,
-                        body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
-                        data: {
-                            orderId: o.id,
-                            orderNumber: o.orderNumber,
-                            status: 'RIDER_ASSIGNED',
-                            link: `/orders?order=${o.id}`,
-                        },
-                        priority: 'HIGH',
-                    })
-                )
-        );
-    } catch (err) {
-        console.warn('assignDeliveries notification warning:', err);
-    }
+            // Rider + all Patients eksathe parallel-e notification pabe
+            await Promise.allSettled([
+                targetRiderUserId
+                    ? enqueueNotification({
+                          userId: targetRiderUserId,
+                          category: 'DELIVERY',
+                          eventType: 'DELIVERY_ASSIGNED',
+                          title:
+                              uniqueOrderIds.length > 1
+                                  ? `${uniqueOrderIds.length} New Deliveries Assigned`
+                                  : `New Delivery Assigned ${orderNumbers}`,
+                          body: `You have been assigned ${uniqueOrderIds.length} order(s) (${orderNumbers || 'check dashboard'}) for pickup and delivery.`,
+                          data: { orderIds: uniqueOrderIds, link: '/rider/deliveries' },
+                          priority: 'HIGH',
+                      })
+                    : Promise.resolve(),
+                ...orders
+                    .filter((o) => o.patientId)
+                    .map((o) =>
+                        enqueueNotification({
+                            userId: o.patientId,
+                            category: 'DELIVERY',
+                            eventType: 'ORDER_RIDER_ASSIGNED',
+                            title: `Delivery Rider Assigned #${o.orderNumber}`,
+                            body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
+                            data: {
+                                orderId: o.id,
+                                orderNumber: o.orderNumber,
+                                status: 'RIDER_ASSIGNED',
+                                link: `/orders?order=${o.id}`,
+                            },
+                            priority: 'HIGH',
+                        })
+                    ),
+            ]);
+        } catch (err) {
+            console.error('❌ assignDeliveries notification error:', err);
+        }
+    })();
 
     return result;
 };

@@ -42,7 +42,10 @@ export const getIO = (): SocketIOServer | null => io;
 
 export const emitToUser = (userId: string, event: string, payload: any) => {
   if (!io || !userId) return;
-  io.to(`user:${userId}`).emit(event, payload);
+  const room = `user:${userId}`;
+  const clientsCount = io.sockets.adapter.rooms.get(room)?.size || 0;
+  console.log(`⚡ [Socket] Emitting "${event}" -> ${room} (active sockets: ${clientsCount})`);
+  io.to(room).emit(event, payload);
 };
 
 export const emitToRoles = (roles: string[], event: string, payload: any) => {
