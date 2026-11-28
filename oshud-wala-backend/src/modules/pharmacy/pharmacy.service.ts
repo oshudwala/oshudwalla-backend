@@ -88,6 +88,12 @@ export const fetchPrimaryPharmacy = async () => {
     return await pharmacyRepo.getPrimaryPharmacy();
 };
 
+export const fetchPharmacyById = async (id: string) => {
+    const pharmacy = await pharmacyRepo.findPharmacyWithDoctorsById(id);
+    if (!pharmacy) throw new ApiError(404, 'Pharmacy/Clinic not found');
+    return pharmacy;
+};
+
 export const fetchMyPharmacies = async (userId: string) => {
     return await pharmacyRepo.findPharmaciesByStaffUser(userId);
 };

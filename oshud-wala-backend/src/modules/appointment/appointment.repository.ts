@@ -35,19 +35,67 @@ export const findAppointmentById = (id: string) =>
 
 export const bookAppointmentTx = (
     patientId: string,
-    slotId: string,
-    reason: string | null,
-    idempotencyKey: string | null,
+    body: any,
     actor: Actor
 ) =>
     prisma.$transaction(
         async (tx) => {
+            const idempotencyKey = body.idempotencyKey ? String(body.idempotencyKey).trim() : null;
+            const reason = body.reason ? String(body.reason).trim() : null;
+
             if (idempotencyKey) {
                 const existing = await tx.appointment.findUnique({
                     where: { patientId_idempotencyKey: { patientId, idempotencyKey } },
                 });
                 if (existing) return existing;
             }
+
+            let slotId = body.slotId;
+
+            // If slotId is not provided, dynamically find or create slot using pharmacyDoctorId and date/time
+            if (!slotId && body.pharmacyDoctorId && (body.date || body.slotDate)) {
+                const rawDate = body.date || body.slotDate;
+                const targetDate = new Date(`${rawDate}T00:00:00.000Z`);
+                let sMinute = body.startMinute;
+                if (sMinute === undefined || sMinute === null) {
+                    if (body.slotTime) {
+                        const match = String(body.slotTime).match(/(\d+):(\d+)\s*(AM|PM)?/i);
+                        if (match) {
+                            let h = parseInt(match[1], 10);
+                            const m = parseInt(match[2], 10);
+                            const ampm = match[3]?.toUpperCase();
+                            if (ampm === 'PM' && h < 12) h += 12;
+                            if (ampm === 'AM' && h === 12) h = 0;
+                            sMinute = h * 60 + m;
+                        }
+                    }
+                }
+                sMinute = sMinute ?? 600; // default 10:00 AM
+                const eMinute = body.endMinute ?? (sMinute + 15);
+
+                const slotRecord = await tx.appointmentSlot.upsert({
+                    where: {
+                        pharmacyDoctorId_slotDate_startMinute: {
+                            pharmacyDoctorId: body.pharmacyDoctorId,
+                            slotDate: targetDate,
+                            startMinute: sMinute,
+                        },
+                    },
+                    create: {
+                        pharmacyDoctorId: body.pharmacyDoctorId,
+                        slotDate: targetDate,
+                        startMinute: sMinute,
+                        endMinute: eMinute,
+                        capacity: 10,
+                        bookedCount: 0,
+                        status: 'OPEN',
+                    },
+                    update: {},
+                });
+                slotId = slotRecord.id;
+            }
+
+            if (!slotId) throw new ApiError(400, 'Appointment slot could not be identified');
 
             // Lock the slot row to prevent concurrent overbooking
             const lockedSlots = await tx.$queryRaw<
@@ -128,8 +176,8 @@ export const bookAppointmentTx = (
         { maxWait: 10000, timeout: 30000 }
     );
 
-export const listPatientAppointments = (patientId: string) =>
-    prisma.appointment.findMany({
+export const listPatientAppointments = async (patientId: string) => {
+    const appointments = await prisma.appointment.findMany({
         where: { patientId },
         orderBy: { bookedAt: 'desc' },
         include: {
@@ -137,12 +185,53 @@ export const listPatientAppointments = (patientId: string) =>
             pharmacyDoctor: {
                 select: {
                     id: true,
-                    doctor: { select: { id: true, fullName: true } },
-                    pharmacy: { select: { id: true, name: true, city: true } },
+                    doctor: {
+                        select: {
+                            id: true,
+                            fullName: true,
+                            qualifications: true,
+                            specializations: { include: { specialization: true } },
+                        },
+                    },
+                    pharmacy: { select: { id: true, name: true, city: true, line1: true, line2: true, phone: true } },
                 },
             },
         },
     });
+
+    const formatMinute = (min: number) => {
+        const h = Math.floor(min / 60);
+        const m = min % 60;
+        const period = h >= 12 ? 'PM' : 'AM';
+        const displayH = h % 12 === 0 ? 12 : h % 12;
+        const displayM = m < 10 ? `0${m}` : m;
+        return `${displayH}:${displayM} ${period}`;
+    };
+
+    return appointments.map((a: any) => {
+        const doc = a.pharmacyDoctor?.doctor;
+        const cln = a.pharmacyDoctor?.pharmacy;
+        const spec = doc?.specializations?.map((s: any) => s.specialization?.name).filter(Boolean).join(', ') || 'General Physician';
+        const slotTime = a.slot?.startMinute != null ? formatMinute(a.slot.startMinute) : '10:00 AM';
+        const dateStr = a.appointmentDate ? new Date(a.appointmentDate).toLocaleDateString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+        }) : 'Scheduled';
+
+        return {
+            ...a,
+            doctorName: doc?.fullName || 'Assigned Doctor',
+            doctorSpecialization: spec,
+            doctorDegree: doc?.qualifications || 'MBBS',
+            clinicName: cln?.name || 'Chamber Clinic',
+            clinicAddress: [cln?.line1, cln?.line2, cln?.city].filter(Boolean).join(', '),
+            date: dateStr,
+            slotTime,
+            fee: ((a.feePaise || 0) / 100).toFixed(0),
+        };
+    });
+};
 
 export const listPharmacyDoctorAppointments = (pharmacyDoctorId: string, appointmentDate?: Date) =>
     prisma.appointment.findMany({

@@ -4,9 +4,19 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD
 
 export const bookAppointmentSchema = z.object({
     body: z.object({
-        slotId: z.string().uuid("Valid slotId is required"),
+        slotId: z.string().uuid("Valid slotId is required").optional().nullable(),
+        pharmacyDoctorId: z.string().uuid("Valid pharmacyDoctorId is required").optional().nullable(),
+        date: isoDate.optional().nullable(),
+        slotDate: isoDate.optional().nullable(),
+        startMinute: z.coerce.number().int().min(0).max(1440).optional().nullable(),
+        endMinute: z.coerce.number().int().min(0).max(1440).optional().nullable(),
+        slotTime: z.string().optional().nullable(),
         reason: z.string().trim().max(300).optional().nullable(),
+        patientName: z.string().trim().max(120).optional().nullable(),
+        patientPhone: z.string().trim().max(20).optional().nullable(),
         idempotencyKey: z.string().trim().min(4).max(100).optional().nullable(),
+    }).refine((d) => Boolean(d.slotId || (d.pharmacyDoctorId && (d.date || d.slotDate))), {
+        message: "Either slotId or pharmacyDoctorId with date is required",
     }),
 });
 

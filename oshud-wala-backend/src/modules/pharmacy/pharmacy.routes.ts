@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createNewPharmacy, makePharmacyPrimary, getPharmacies, getPrimaryPharmacy, getMyPharmacies, updatePharmacyProfile, adminUpdatePharmacy, updatePharmacyMedia, updatePharmacyServices, getPharmacyHours, updatePharmacyHours, addPharmacyHoliday, removePharmacyHoliday, createReceptionist, getReceptionists, updateReceptionistStatus, deletePharmacy } from './pharmacy.controller';
+import { createNewPharmacy, makePharmacyPrimary, getPharmacies, getPrimaryPharmacy, getPharmacyById, getMyPharmacies, updatePharmacyProfile, adminUpdatePharmacy, updatePharmacyMedia, updatePharmacyServices, getPharmacyHours, updatePharmacyHours, addPharmacyHoliday, removePharmacyHoliday, createReceptionist, getReceptionists, updateReceptionistStatus, deletePharmacy } from './pharmacy.controller';
 import { validate } from '../../middlewares/validate.middleware';
 import { autoUpload } from '../../middlewares/autoUpload.middleware';
 import { createPharmacySchema, updatePharmacySchema, adminUpdatePharmacySchema, updatePharmacyMediaSchema, updatePharmacyServicesSchema, getPharmacyHoursSchema, updatePharmacyHoursSchema, addPharmacyHolidaySchema, removePharmacyHolidaySchema, createReceptionistSchema, listReceptionistsSchema, updateReceptionistStatusSchema } from './pharmacy.validation';
@@ -11,6 +11,7 @@ const router = Router();
 router.get('/', getPharmacies);
 router.get('/primary', getPrimaryPharmacy);
 router.get('/:id/hours', validate(getPharmacyHoursSchema), getPharmacyHours);
+router.get('/:id', getPharmacyById);
 
 // Protected routes below
 router.use(authenticate);

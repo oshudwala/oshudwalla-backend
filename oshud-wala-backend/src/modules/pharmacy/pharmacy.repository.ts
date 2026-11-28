@@ -117,8 +117,7 @@ export const getPrimaryPharmacy = async () => {
 
 export const getAllPharmacies = async () => {
     return await prisma.pharmacy.findMany({
-        where: { status: 'ACTIVE' },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
         include: { location: locationSelect }
     });
 };
@@ -133,6 +132,28 @@ export const findPharmaciesByStaffUser = (userId: string) =>
 // ---------------- Step 3B-2: profile update ----------------
 
 export const findPharmacyById = (id: string) => prisma.pharmacy.findUnique({ where: { id } });
+
+export const findPharmacyWithDoctorsById = (id: string) =>
+    prisma.pharmacy.findUnique({
+        where: { id },
+        include: {
+            location: locationSelect,
+            doctors: {
+                where: { isActive: true },
+                include: {
+                    doctor: {
+                        include: {
+                            specializations: { include: { specialization: true } },
+                        },
+                    },
+                    schedules: {
+                        where: { isActive: true },
+                        orderBy: { dayOfWeek: 'asc' as const },
+                    },
+                },
+            },
+        },
+    });
 
 export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
     prisma.pharmacyStaff.findFirst({ where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true } });

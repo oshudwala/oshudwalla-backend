@@ -190,7 +190,73 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
         if (query.fromDate) whereDate.slotDate.gte = toUtcDate(query.fromDate);
         if (query.toDate) whereDate.slotDate.lte = toUtcDate(query.toDate);
     }
-    return await repo.listSlots(pharmacyDoctorId, whereDate);
+    let slots = await repo.listSlots(pharmacyDoctorId, whereDate);
+
+    // If no pre-generated slots exist for this date, dynamically compute from DoctorSchedule
+    if (slots.length === 0 && query.date) {
+        const targetDate = toUtcDate(query.date);
+        const dayOfWeek = targetDate.getUTCDay();
+        const pd = await repo.findPharmacyDoctorWithContext(pharmacyDoctorId);
+        if (pd) {
+            const { schedules, exceptions, holidays } = await repo.getGenerationInputs(
+                pharmacyDoctorId,
+                pd.pharmacyId,
+                targetDate,
+                targetDate
+            );
+            const key = dateKey(targetDate);
+            const isHoliday = holidays.some((h) => dateKey(h.holidayDate) === key);
+            const exc = exceptions.find((e) => dateKey(e.exceptionDate) === key);
+
+            if (!isHoliday && (!exc || exc.type !== 'LEAVE')) {
+                const wom = getWeekOfMonth(targetDate);
+                const matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
+                const dynamicSlots: any[] = [];
+                for (const s of matching) {
+                    const sMin = (exc && exc.type === 'MODIFIED_HOURS' && exc.startMinute != null) ? exc.startMinute : s.startMinute;
+                    const eMin = (exc && exc.type === 'MODIFIED_HOURS' && exc.endMinute != null) ? exc.endMinute : s.endMinute;
+                    for (let m = sMin; m + s.slotDurationMinutes <= eMin; m += s.slotDurationMinutes) {
+                        dynamicSlots.push({
+                            pharmacyDoctorId,
+                            slotDate: targetDate,
+                            startMinute: m,
+                            endMinute: m + s.slotDurationMinutes,
+                            capacity: s.slotCapacity || 1,
+                            bookedCount: 0,
+                            status: 'OPEN' as SlotStatus,
+                        });
+                    }
+                }
+                if (dynamicSlots.length > 0) {
+                    await (repo as any).prisma?.appointmentSlot?.createMany?.({
+                        data: dynamicSlots,
+                        skipDuplicates: true,
+                    }) || await import('../../config/prisma').then((m) => m.prisma.appointmentSlot.createMany({
+                        data: dynamicSlots,
+                        skipDuplicates: true,
+                    }));
+                    slots = await repo.listSlots(pharmacyDoctorId, whereDate);
+                }
+            }
+        }
+    }
+
+    const formatMinute = (min: number) => {
+        const h = Math.floor(min / 60);
+        const m = min % 60;
+        const period = h >= 12 ? 'PM' : 'AM';
+        const displayH = h % 12 === 0 ? 12 : h % 12;
+        const displayM = m < 10 ? `0${m}` : m;
+        return `${displayH}:${displayM} ${period}`;
+    };
+
+    return slots.map((s: any) => ({
+        ...s,
+        startTimeFormatted: formatMinute(s.startMinute),
+        endTimeFormatted: formatMinute(s.endMinute),
+        slotTime: formatMinute(s.startMinute),
+        availableCapacity: Math.max(0, s.capacity - s.bookedCount),
+    }));
 };
 
 export const setSlotStatus = async (slotId: string, status: SlotStatus, actor: Actor) => {

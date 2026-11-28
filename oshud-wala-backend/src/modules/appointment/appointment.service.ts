@@ -28,9 +28,7 @@ const assertCanManageClinicQueue = async (pharmacyDoctorId: string, actor: Actor
 };
 
 export const bookAppointment = async (body: any, actor: Actor) => {
-    const reason = body.reason ? String(body.reason).trim() : null;
-    const idempotencyKey = body.idempotencyKey ? String(body.idempotencyKey).trim() : null;
-    return await repo.bookAppointmentTx(actor.id, body.slotId, reason, idempotencyKey, actor);
+    return await repo.bookAppointmentTx(actor.id, body, actor);
 };
 
 export const fetchMyAppointments = async (patientId: string) => {

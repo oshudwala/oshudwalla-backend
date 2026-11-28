@@ -27,6 +27,11 @@ export const getPrimaryPharmacy = asyncHandler(async (req: AuthRequest, res: Res
     res.status(200).json(new ApiResponse(200, primary, "Primary Pharmacy retrieved successfully"));
 });
 
+export const getPharmacyById = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const pharmacy = await pharmacyService.fetchPharmacyById(req.params.id);
+    res.status(200).json(new ApiResponse(200, pharmacy, "Pharmacy/Clinic details retrieved successfully"));
+});
+
 export const getMyPharmacies = asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = await pharmacyService.fetchMyPharmacies(req.user!.userId);
     res.status(200).json(new ApiResponse(200, data, "Your pharmacies retrieved"));
