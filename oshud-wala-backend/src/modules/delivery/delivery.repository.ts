@@ -125,22 +125,42 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
                 }
                 deliveries.push(del);
 
-                // Ensure unique Delivery OTP is assigned and persisted to database
+                // Ensure unique Delivery OTP is assigned and persisted
                 const existingOtp = (o.deliveryAddress as any)?.deliveryOtp;
                 const deliveryOtpVal = existingOtp || String(crypto.randomInt(1000, 10000));
-                if (!existingOtp) {
-                    await tx.order.update({
-                        where: { id: o.id },
-                        data: {
-                            deliveryAddress: {
-                                ...(o.deliveryAddress as any),
-                                deliveryOtp: deliveryOtpVal,
-                            },
-                        },
-                    });
-                }
 
-                // Persist single active DeliveryOtp in database
+                // Update order status + OTP in a single query
+                await tx.order.update({
+                    where: { id: o.id },
+                    data: {
+                        status: 'RIDER_ASSIGNED',
+                        ...(!existingOtp
+                            ? {
+                                  deliveryAddress: {
+                                      ...(o.deliveryAddress as any),
+                                      deliveryOtp: deliveryOtpVal,
+                                  },
+                              }
+                            : {}),
+                    },
+                });
+
+                await tx.orderStatusHistory.create({
+                    data: {
+                        orderId: o.id,
+                        fromStatus: o.status,
+                        toStatus: 'RIDER_ASSIGNED',
+                        actorId: actor.id,
+                        actorRole: actor.role,
+                    },
+                });
+
+                // Supersede old active OTPs before creating a new one (prevents tx abort)
+                await tx.deliveryOtp.updateMany({
+                    where: { deliveryId: del.id, status: 'ACTIVE' },
+                    data: { status: 'SUPERSEDED' },
+                });
+
                 await tx.deliveryOtp.create({
                     data: {
                         orderId: o.id,
@@ -152,78 +172,15 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
                         status: 'ACTIVE',
                         attempts: 0,
                         maxAttempts: 5,
-                        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours
-                    },
-                }).catch(() => {});
-
-                await tx.order.update({ where: { id: o.id }, data: { status: 'RIDER_ASSIGNED' } });
-                await tx.orderStatusHistory.create({
-                    data: {
-                        orderId: o.id,
-                        fromStatus: o.status,
-                        toStatus: 'RIDER_ASSIGNED',
-                        actorId: actor.id,
-                        actorRole: actor.role,
+                        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
                     },
                 });
-
-                // In-app notification for the assigned Rider
-                await tx.notification.create({
-                    data: {
-                        userId: targetUserId,
-                        category: 'DELIVERY',
-                        eventType: 'ORDER_ASSIGNED_TO_RIDER',
-                        title: 'New Order Delivery Assigned',
-                        body: `Order ${o.orderNumber || o.id} assigned to you. Single-use pickup QR is ready at pharmacy counter.`,
-                        data: { link: '/rider/deliveries', orderId: o.id },
-                        priority: 'HIGH',
-                        dedupeKey: `notif_assign_${o.id}_${targetUserId}_${Date.now()}`,
-                    },
-                }).catch(() => {});
-
-                // Original in-app notification for Patient
-                if (o.patientId) {
-                    await tx.notification.create({
-                        data: {
-                            userId: o.patientId,
-                            category: 'DELIVERY',
-                            eventType: 'RIDER_ASSIGNED_TO_ORDER',
-                            title: 'Rider Assigned to Your Order',
-                            body: `A delivery rider has been assigned to order ${o.orderNumber || o.id}.`,
-                            data: { link: '/orders', orderId: o.id },
-                            priority: 'NORMAL',
-                            dedupeKey: `notif_pat_assign_${o.id}_${Date.now()}`,
-                        },
-                    }).catch(() => {});
-                }
-
-                // In-app notification for fulfillment Pharmacy
-                if (o.pharmacyId) {
-                    const pharmacyStaff = await tx.pharmacyStaff.findMany({
-                        where: { pharmacyId: o.pharmacyId, isActive: true },
-                        select: { userId: true },
-                    });
-                    for (const ps of pharmacyStaff) {
-                        await tx.notification.create({
-                            data: {
-                                userId: ps.userId,
-                                category: 'DELIVERY',
-                                eventType: 'RIDER_ASSIGNED',
-                                title: `Rider Assigned for Order #${o.orderNumber || o.id}`,
-                                body: `Rider ${riderProfile.user?.fullName || 'Courier'} assigned to pick up Order #${o.orderNumber || o.id}.`,
-                                data: { orderId: o.id, orderNumber: o.orderNumber, link: '/pharmacy/pickup' },
-                                priority: 'NORMAL',
-                                dedupeKey: `notif_pharm_assign_${o.id}_${ps.userId}`,
-                            },
-                        }).catch(() => {});
-                    }
-                }
             }
 
             // Generate one single-use Pickup QR per unique pharmacy in this batch
             const uniquePharmacyIds = Array.from(new Set(orders.map((o) => o.pharmacyId)));
             const pickupQrs: Array<{ id: string; pharmacyId: string; qrToken: string; expiresAt: Date }> = [];
-            const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000); // 2 hours
+            const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
 
             for (const pharmacyId of uniquePharmacyIds) {
                 const rawToken = `QR-${batch.id}-${crypto.randomBytes(16).toString('hex')}`;
@@ -238,7 +195,6 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
                 });
                 pickupQrs.push({ id: qr.id, pharmacyId, qrToken: rawToken, expiresAt });
 
-                // Cache active pickup QR by order IDs, batch ID, and token for instant retrieval
                 const qrInfo: ActivePickupQrInfo = {
                     qrToken: rawToken,
                     expiresAt,
@@ -266,7 +222,19 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
                 },
             });
 
-            return { batch, deliveries, pickupQrs };
+            return {
+                batch,
+                deliveries,
+                pickupQrs,
+                riderUserId: targetUserId,
+                riderName: riderProfile.user?.fullName || 'Courier',
+                assignedOrders: orders.map((o) => ({
+                    id: o.id,
+                    orderNumber: o.orderNumber,
+                    patientId: o.patientId,
+                    pharmacyId: o.pharmacyId,
+                })),
+            };
         },
         { maxWait: 10000, timeout: 30000 }
     );

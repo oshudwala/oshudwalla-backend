@@ -32,59 +32,42 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
     const uniqueOrderIds = Array.from(new Set(orderIds));
     const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
 
-    // Non-blocking parallel push -> API instant return korbe ar Rider + Patient <1 sec-e pabe
+    // Instant non-blocking parallel push to Rider + Patient (DB + Socket.io + Android FCM)
     void (async () => {
         try {
-            const [riderProfile, orders] = await Promise.all([
-                prisma.riderProfile.findFirst({
-                    where: { OR: [{ userId: riderId }, { id: riderId }] },
-                    select: { id: true, userId: true },
-                }),
-                prisma.order.findMany({
-                    where: { id: { in: uniqueOrderIds } },
-                    select: { id: true, orderNumber: true, patientId: true },
-                }),
-            ]);
+            const targetRiderUserId: string = result.riderUserId;
+            const orders: Array<{ id: string; orderNumber: string; patientId: string | null }> =
+                result.assignedOrders || [];
 
-            let targetRiderUserId = riderProfile?.userId || riderId;
-            if (!riderProfile?.userId) {
-                const firstDelivery = Array.isArray(result) ? result[0] : result?.deliveries?.[0];
-                if (firstDelivery?.riderId) {
-                    const fallback = await prisma.riderProfile.findFirst({
-                        where: { OR: [{ userId: firstDelivery.riderId }, { id: firstDelivery.riderId }] },
-                        select: { userId: true },
-                    });
-                    targetRiderUserId = fallback?.userId || firstDelivery.riderId;
-                }
-            }
-
-            const orderNumbers = orders.map((o) => `#${o.orderNumber}`).join(', ');
+            const orderNumbers = orders.map((o) => `#${o.orderNumber || o.id}`).join(', ');
             console.log(`🛵 [AssignDelivery] riderUserId=${targetRiderUserId} | orders=${orderNumbers}`);
 
-            // Rider + all Patients eksathe parallel-e notification pabe
             await Promise.allSettled([
+                // 1. Notify Rider
                 targetRiderUserId
                     ? enqueueNotification({
                           userId: targetRiderUserId,
                           category: 'DELIVERY',
                           eventType: 'DELIVERY_ASSIGNED',
                           title:
-                              uniqueOrderIds.length > 1
-                                  ? `${uniqueOrderIds.length} New Deliveries Assigned`
+                              orders.length > 1
+                                  ? `${orders.length} New Deliveries Assigned`
                                   : `New Delivery Assigned ${orderNumbers}`,
-                          body: `You have been assigned ${uniqueOrderIds.length} order(s) (${orderNumbers || 'check dashboard'}) for pickup and delivery.`,
-                          data: { orderIds: uniqueOrderIds, link: '/rider/deliveries' },
+                          body: `You have been assigned ${orders.length} order(s) (${orderNumbers}) for pickup and delivery.`,
+                          data: { orderIds: orders.map((o) => o.id), link: '/rider/deliveries' },
                           priority: 'HIGH',
                       })
                     : Promise.resolve(),
+
+                // 2. Notify each Patient
                 ...orders
                     .filter((o) => o.patientId)
                     .map((o) =>
                         enqueueNotification({
-                            userId: o.patientId,
+                            userId: o.patientId as string,
                             category: 'DELIVERY',
                             eventType: 'ORDER_RIDER_ASSIGNED',
-                            title: `Delivery Rider Assigned #${o.orderNumber}`,
+                            title: `Delivery Rider Assigned #${o.orderNumber || o.id}`,
                             body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
                             data: {
                                 orderId: o.id,
