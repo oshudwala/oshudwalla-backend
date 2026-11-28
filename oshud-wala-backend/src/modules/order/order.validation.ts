@@ -7,6 +7,8 @@ export const createOrderSchema = z.object({
         prescriptionId: z.string().uuid().optional().nullable(),
         couponCode: z.string().trim().min(2).max(40).optional().nullable(),
         idempotencyKey: z.string().trim().min(4).max(100).optional().nullable(),
+        coinsUsed: z.coerce.number().int().min(0).optional().nullable(),
+        useCoins: z.boolean().optional().nullable(),
         items: z.array(
             z.object({
                 productId: z.string().uuid().optional(),

@@ -98,7 +98,9 @@ export const placeOrder = async (body: any, actor: Actor) => {
         body.couponCode ? String(body.couponCode).trim().toUpperCase() : null,
         body.idempotencyKey ? String(body.idempotencyKey).trim() : null,
         actor,
-        body.items ?? null
+        body.items ?? null,
+        body.coinsUsed !== undefined && body.coinsUsed !== null ? Number(body.coinsUsed) : null,
+        Boolean(body.useCoins)
     );
 
     // Fire-and-forget notifications (DB + WebSocket + Android FCM)

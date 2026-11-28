@@ -11,8 +11,12 @@ export const getUserProfile = async (userId: string) => {
             fullName: true,
             phone: true,
             email: true,
+            referralCode: true,
             role: { select: { name: true } },
-            patientProfile: true
+            patientProfile: true,
+            coinAccount: {
+                select: { balance: true }
+            }
         }
     });
 };

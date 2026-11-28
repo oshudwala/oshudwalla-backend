@@ -9,15 +9,17 @@ const actorOf = (req: AuthRequest) => ({ id: req.user!.userId, role: req.user!.r
 
 export const getMyReferral = asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = await service.getMyReferralSummary(req.user!.userId);
-    res.status(200).json(new ApiResponse(200, data, 'Referral & coin balance retrieved'));
+    res.status(200).json(new ApiResponse(200, data, 'Referral and Oshud coins retrieved successfully'));
 });
 
 export const applyReferral = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.applyReferral(req.user!.userId, req.body.referrerId);
-    res.status(201).json(new ApiResponse(201, data, 'Referral applied'));
+    const rawCode = req.body.referralCode || req.body.code || req.body.referrerId;
+    const data = await service.applyReferral(req.user!.userId, rawCode);
+    res.status(201).json(new ApiResponse(201, data, 'Referral code applied successfully'));
 });
 
 export const rewardReferral = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.rewardReferral(req.params.id, req.body.rewardCoins ?? 50, actorOf(req));
+    const rewardCoins = req.body.rewardCoins !== undefined ? Number(req.body.rewardCoins) : 5000;
+    const data = await service.rewardReferral(req.params.id, rewardCoins, actorOf(req));
     res.status(200).json(new ApiResponse(200, data, 'Referral rewarded and coins credited'));
 });

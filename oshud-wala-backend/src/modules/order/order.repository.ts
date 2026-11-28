@@ -3,6 +3,7 @@ import { OrderStatus, RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import { decryptOtp } from '../delivery/delivery.crypto';
+import { processFirstOrderReferralAndBonusTx } from '../referral/referral.repository';
 
 const isUuid = (val: any): boolean =>
     typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
@@ -37,7 +38,9 @@ export const placeOrderFromCartTx = (
     couponCode: string | null,
     idempotencyKey: string | null,
     actor: Actor,
-    passedItems: any = null
+    passedItems: any = null,
+    coinsUsedRequested: number | null = null,
+    useCoinsRequested: boolean = false
 ) =>
     prisma.$transaction(
         async (tx) => {
@@ -189,9 +192,32 @@ export const placeOrderFromCartTx = (
                 couponId = coupon.id;
             }
 
+            // Coin redemption logic: 100 Oshud coins = 100 paise = ₹1.00 (1 coin = 1 paisa)
+            let coinsUsed = 0;
+            let coinDiscountPaise = 0;
+            if ((coinsUsedRequested !== null && coinsUsedRequested > 0) || useCoinsRequested) {
+                const coinAccount = await tx.coinAccount.findUnique({ where: { userId: patientId } });
+                const availableCoins = coinAccount?.balance || 0;
+                if (availableCoins > 0) {
+                    const remainingSubtotalPaise = Math.max(0, subtotalPaise - discountPaise);
+                    const requested = coinsUsedRequested !== null && coinsUsedRequested > 0
+                        ? Math.min(coinsUsedRequested, availableCoins)
+                        : availableCoins;
+                    coinsUsed = Math.min(requested, remainingSubtotalPaise);
+                    coinDiscountPaise = coinsUsed;
+                    if (coinsUsed > 0) {
+                        const newBalance = availableCoins - coinsUsed;
+                        await tx.coinAccount.update({
+                            where: { id: coinAccount!.id },
+                            data: { balance: newBalance },
+                        });
+                    }
+                }
+            }
+
             // Delivery fee rule: Below ₹499 is ₹30 (3000 paise), ₹499+ is FREE (0 paise)
             const deliveryFeePaise = subtotalPaise < 49900 ? 3000 : 0;
-            const totalPaise = Math.max(0, subtotalPaise - discountPaise + deliveryFeePaise);
+            const totalPaise = Math.max(0, subtotalPaise - discountPaise - coinDiscountPaise + deliveryFeePaise);
             const orderNumber = `ORD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
             const deliveryOtp = String(crypto.randomInt(1000, 10000));
 
@@ -219,8 +245,10 @@ export const placeOrderFromCartTx = (
                     paymentStatus: 'PENDING',
                     subtotalPaise,
                     couponDiscountPaise: discountPaise,
+                    coinDiscountPaise,
                     deliveryFeePaise,
                     totalPaise,
+                    coinsUsed,
                     idempotencyKey,
                     items: { create: orderItemsData },
                     history: {
@@ -235,6 +263,22 @@ export const placeOrderFromCartTx = (
                 include: { items: true },
             });
 
+            if (coinsUsed > 0) {
+                const coinAccount = await tx.coinAccount.findUnique({ where: { userId: patientId } });
+                if (coinAccount) {
+                    await tx.coinTransaction.create({
+                        data: {
+                            accountId: coinAccount.id,
+                            type: 'REDEEMED',
+                            amount: -coinsUsed,
+                            balanceAfter: coinAccount.balance,
+                            referenceType: 'ORDER',
+                            referenceId: order.id,
+                        },
+                    });
+                }
+            }
+
             if (couponId) {
                 await tx.couponRedemption.create({
                     data: { couponId, userId: patientId, orderId: order.id, discountPaise },
@@ -245,6 +289,10 @@ export const placeOrderFromCartTx = (
                 });
             }
 
+            // Reward referrer (5,000 coins) and referred new user (2,000 coins) on first order
+            // Also award 500 Oshud coins if order subtotal or total is above Rs 299
+            await processFirstOrderReferralAndBonusTx(tx, order.id, patientId, Math.max(subtotalPaise, totalPaise));
+
             await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
 
             await tx.auditLog.create({
@@ -254,7 +302,7 @@ export const placeOrderFromCartTx = (
                     action: 'ORDER_PLACED',
                     entityType: 'Order',
                     entityId: order.id,
-                    after: { orderNumber: order.orderNumber, totalPaise, discountPaise, couponId, pharmacyId: targetPharmacyId } as any,
+                    after: { orderNumber: order.orderNumber, totalPaise, discountPaise, coinDiscountPaise, coinsUsed, couponId, pharmacyId: targetPharmacyId } as any,
                 },
             });
 
@@ -276,10 +324,122 @@ export const placeOrderFromCartTx = (
                 deliveryOtp,
                 total: Number(order.totalPaise || 0) / 100,
                 subtotal: Number(order.subtotalPaise || 0) / 100,
+                coinDiscount: Number(coinDiscountPaise || 0) / 100,
+                coinsUsed,
             };
         },
         { maxWait: 10000, timeout: 30000 }
     );
+
+export const formatSingleOrder = (o: any) => {
+    let otp = (o.deliveryAddress as any)?.deliveryOtp;
+    if (!otp && o.deliveryOtps && o.deliveryOtps.length > 0) {
+        try {
+            otp = decryptOtp(o.deliveryOtps[0].otpCiphertext);
+        } catch (e) {}
+    }
+    if (!otp) {
+        const hashNum = parseInt(crypto.createHash('md5').update(o.id || o.orderNumber).digest('hex').slice(0, 4), 16);
+        otp = String(1000 + (hashNum % 9000));
+    }
+
+    // Persist the computed OTP to deliveryAddress if not yet saved
+    if (!(o.deliveryAddress as any)?.deliveryOtp) {
+        prisma.order.update({
+            where: { id: o.id },
+            data: {
+                deliveryAddress: {
+                    ...((o.deliveryAddress as any) || {}),
+                    deliveryOtp: otp,
+                },
+            },
+        }).catch(() => {});
+    }
+
+    const subtotal = Number(o.subtotalPaise || 0) / 100;
+    const total = Number(o.totalPaise || 0) / 100;
+    const deliveryFee = Number(o.deliveryFeePaise || 0) / 100;
+    const packagingFee = 6;
+    const subtotalRs = subtotal;
+    const platformFee =
+        subtotalRs <= 0 ? 0 :
+        subtotalRs < 999 ? 9 :
+        subtotalRs < 1999 ? 12 :
+        subtotalRs < 2999 ? 15 :
+        subtotalRs < 3999 ? 20 :
+        subtotalRs < 5000 ? 25 : 30;
+    const discount = Number(o.couponDiscountPaise || 0) / 100;
+    const addr = (o.deliveryAddress as any) || {};
+    const discountType = addr.discountType || (discount > 0 ? 'PERCENT' : undefined);
+    const discountValue = addr.discountValue || (discount > 0 && subtotal > 0 ? Math.round((discount / subtotal) * 100) : 0);
+    const grossBill = total;
+    const netEarning = Math.max(0, grossBill - platformFee - deliveryFee);
+
+    const riderUser = o.delivery?.rider;
+    const assignedRider = riderUser
+        ? {
+              id: riderUser.id,
+              userId: riderUser.id,
+              name: riderUser.fullName,
+              fullName: riderUser.fullName,
+              phone: riderUser.phone,
+              vehicle: 'Express Courier Partner',
+          }
+        : null;
+
+    return {
+        id: o.orderNumber || o.id,
+        backendId: o.id,
+        orderNumber: o.orderNumber,
+        status: o.status,
+        placedAt: o.placedAt,
+        createdAt: o.placedAt,
+        total,
+        subtotal,
+        deliveryFee,
+        packagingFee,
+        platformFee,
+        grossBill,
+        netEarning,
+        discount,
+        discountType,
+        discountValue,
+        totalPaise: o.totalPaise,
+        subtotalPaise: o.subtotalPaise,
+        paymentMethod: (addr as any)?.paymentMethod || o.paymentMethod || 'COD',
+        paymentStatus: o.paymentStatus,
+        deliveryOtp: otp,
+        customerName: addr.fullName || o.patient?.fullName || 'Customer',
+        customerPhone: addr.phone || o.patient?.phone || '',
+        address: [addr.line1, addr.area, addr.city, addr.pincode].filter(Boolean).join(', ') || addr.line1 || 'Saved Address',
+        area: addr.area || '',
+        landmark: addr.landmark || '',
+        pharmacyId: o.pharmacyId || o.pharmacy?.id,
+        pharmacy: o.pharmacy,
+        pharmacyName: o.pharmacy?.name || 'Licensed Partner Pharmacy',
+        pharmacyAddress: [(o.pharmacy as any)?.line1, (o.pharmacy as any)?.city].filter(Boolean).join(', ') || 'Dispensary Hub',
+        pharmacyPhone: o.pharmacy?.phone || '',
+        pharmacyEmail: o.pharmacy?.email || '',
+        rider: assignedRider,
+        assignedRider,
+        items: (o.items || []).map((it: any) => ({
+            id: it.id,
+            name: it.nameSnapshot || it.product?.name || 'Prescription Medicine',
+            quantity: it.quantity,
+            qty: it.quantity,
+            price: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
+            unitPrice: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
+            lineTotal: Number(it.lineTotalPaise || (Number(it.unitPricePaise || it.mrpPaise || 0) * it.quantity)) / 100,
+            requiresPrescription: Boolean(it.requiresPrescription),
+        })),
+        timeline: [
+            { status: 'Order Placed & Confirmed', time: new Date(o.placedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), completed: true },
+            { status: 'Pharmacy Approved & Packed', time: o.status !== 'PENDING_PHARMACY_REVIEW' ? 'Completed' : 'In Review', completed: o.status !== 'PENDING_PHARMACY_REVIEW' },
+            { status: 'Rider Out For Delivery', time: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) ? 'Dispatched' : 'Pending', completed: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) },
+            { status: 'Delivered to Doorstep', time: o.status === 'DELIVERED' ? 'Delivered' : 'Pending', completed: o.status === 'DELIVERED' },
+        ],
+    };
+};
 
 export const listPatientOrders = async (patientId: string) => {
     let userPhone: string | null = null;
@@ -325,103 +485,63 @@ export const listPatientOrders = async (patientId: string) => {
         },
     });
 
-    return orders.map((o) => {
-        let otp = (o.deliveryAddress as any)?.deliveryOtp;
-        if (!otp && o.deliveryOtps && o.deliveryOtps.length > 0) {
-            try {
-                otp = decryptOtp(o.deliveryOtps[0].otpCiphertext);
-            } catch (e) {}
-        }
-        if (!otp) {
-            const hashNum = parseInt(crypto.createHash('md5').update(o.id || o.orderNumber).digest('hex').slice(0, 4), 16);
-            otp = String(1000 + (hashNum % 9000));
-        }
-
-        // Persist the computed OTP to deliveryAddress if not yet saved
-        if (!(o.deliveryAddress as any)?.deliveryOtp) {
-            prisma.order.update({
-                where: { id: o.id },
-                data: {
-                    deliveryAddress: {
-                        ...((o.deliveryAddress as any) || {}),
-                        deliveryOtp: otp,
-                    },
-                },
-            }).catch(() => {});
-        }
-
-        const subtotal = Number(o.subtotalPaise || 0) / 100;
-        const total = Number(o.totalPaise || 0) / 100;
-        const deliveryFee = Number(o.deliveryFeePaise || 0) / 100;
-        const addr = (o.deliveryAddress as any) || {};
-
-        return {
-            id: o.orderNumber || o.id,
-            backendId: o.id,
-            orderNumber: o.orderNumber,
-            status: o.status,
-            placedAt: o.placedAt,
-            createdAt: o.placedAt,
-            total,
-            subtotal,
-            deliveryFee,
-            totalPaise: o.totalPaise,
-            subtotalPaise: o.subtotalPaise,
-            paymentMethod: (addr as any)?.paymentMethod || o.paymentMethod || 'COD',
-            paymentStatus: o.paymentStatus,
-            deliveryOtp: otp,
-            customerName: addr.fullName || o.patient?.fullName || 'Customer',
-            customerPhone: addr.phone || o.patient?.phone || '',
-            address: [addr.line1, addr.area, addr.city, addr.pincode].filter(Boolean).join(', ') || addr.line1 || 'Saved Address',
-            area: addr.area || '',
-            landmark: addr.landmark || '',
-            pharmacy: o.pharmacy,
-            pharmacyName: o.pharmacy?.name || 'Licensed Partner Pharmacy',
-            pharmacyAddress: [(o.pharmacy as any)?.line1, (o.pharmacy as any)?.city].filter(Boolean).join(', ') || 'Dispensary Hub',
-            pharmacyPhone: o.pharmacy?.phone || '',
-            rider: o.delivery?.rider
-                ? {
-                      id: o.delivery.rider.id,
-                      name: o.delivery.rider.fullName,
-                      phone: o.delivery.rider.phone,
-                      vehicle: 'Express Delivery Partner',
-                  }
-                : null,
-            assignedRider: o.delivery?.rider
-                ? {
-                      id: o.delivery.rider.id,
-                      name: o.delivery.rider.fullName,
-                      phone: o.delivery.rider.phone,
-                      vehicle: 'Express Delivery Partner',
-                  }
-                : null,
-            items: o.items.map((it: any) => ({
-                id: it.id,
-                name: it.nameSnapshot || it.product?.name || 'Prescription Medicine',
-                quantity: it.quantity,
-                qty: it.quantity,
-                price: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
-                unitPrice: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
-                lineTotal: Number(it.lineTotalPaise || (Number(it.unitPricePaise || it.mrpPaise || 0) * it.quantity)) / 100,
-                requiresPrescription: Boolean(it.requiresPrescription),
-            })),
-            timeline: [
-                { status: 'Order Placed & Confirmed', time: new Date(o.placedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), completed: true },
-                { status: 'Pharmacy Approved & Packed', time: o.status !== 'PENDING_PHARMACY_REVIEW' ? 'Completed' : 'In Review', completed: o.status !== 'PENDING_PHARMACY_REVIEW' },
-                { status: 'Rider Out For Delivery', time: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) ? 'Dispatched' : 'Pending', completed: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) },
-                { status: 'Delivered to Doorstep', time: o.status === 'DELIVERED' ? 'Delivered' : 'Pending', completed: o.status === 'DELIVERED' },
-            ],
-        };
-    });
+    return orders.map(formatSingleOrder);
 };
 
-export const listPharmacyOrders = (pharmacyId: string) =>
-    prisma.order.findMany({
+export const listOrdersByPatient = async (patientId: string) => {
+    let userPhone: string | null = null;
+    if (isUuid(patientId)) {
+        const user = await prisma.user.findUnique({ where: { id: patientId } });
+        if (user?.phone) userPhone = user.phone.replace(/[^0-9]/g, '');
+    }
+
+    const whereClause: any = isUuid(patientId)
+        ? {
+              OR: [
+                  { patientId },
+                  ...(userPhone ? [{ patient: { phone: { contains: userPhone.slice(-10) } } }] : []),
+                  ...(userPhone ? [{ deliveryAddress: { path: ['phone'], string_contains: userPhone.slice(-10) } }] : []),
+              ],
+          }
+        : userPhone
+        ? {
+              OR: [
+                  { patient: { phone: { contains: userPhone.slice(-10) } } },
+                  { deliveryAddress: { path: ['phone'], string_contains: userPhone.slice(-10) } },
+              ],
+          }
+        : {};
+
+    const orders = await prisma.order.findMany({
+        where: whereClause,
+        orderBy: { placedAt: 'desc' },
+        include: {
+            items: { include: { product: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+            patient: { select: { id: true, fullName: true, phone: true } },
+            delivery: {
+                include: {
+                    rider: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
+            deliveryOtps: {
+                where: { status: 'ACTIVE' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
+        },
+    });
+
+    return orders.map(formatSingleOrder);
+};
+
+export const listPharmacyOrders = async (pharmacyId: string) => {
+    const orders = await prisma.order.findMany({
         where: { pharmacyId },
         orderBy: { placedAt: 'desc' },
         include: {
-            items: true,
-            pharmacy: { select: { id: true, name: true } },
+            items: { include: { product: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
                 include: {
@@ -429,15 +549,22 @@ export const listPharmacyOrders = (pharmacyId: string) =>
                     batch: true,
                 },
             },
+            deliveryOtps: {
+                where: { status: 'ACTIVE' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
         },
     });
+    return orders.map(formatSingleOrder);
+};
 
-export const listAllOrders = () =>
-    prisma.order.findMany({
+export const listAllOrders = async () => {
+    const orders = await prisma.order.findMany({
         orderBy: { placedAt: 'desc' },
         include: {
-            items: true,
-            pharmacy: { select: { id: true, name: true } },
+            items: { include: { product: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
                 include: {
@@ -445,8 +572,15 @@ export const listAllOrders = () =>
                     batch: true,
                 },
             },
+            deliveryOtps: {
+                where: { status: 'ACTIVE' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
         },
     });
+    return orders.map(formatSingleOrder);
+};
 
 export const createWalkInOrderTx = (body: any, actor: Actor) =>
     prisma.$transaction(
@@ -493,7 +627,7 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
             // Delivery fee rule: Below ₹499 is ₹30 (3000 paise), ₹499+ is FREE (0 paise). Pickup is ₹0.
             const deliveryFeePaise = body.deliveryType === 'PICKUP'
                 ? 0
-                : (Number(body.subtotal) < 499 ? 3000 : 0);
+                : (body.deliveryFee !== undefined ? Math.round(Number(body.deliveryFee) * 100) : (Number(body.subtotal) < 499 ? 3000 : 0));
             const packagingFeePaise = Math.round((Number(body.packagingFee) ?? 6) * 100);
             // Platform fee rule:
             // Below 999: ₹9, below 1999: ₹12, below 2999: ₹15, below 3999: ₹20, below 5000: ₹25, 5000 onwards: ₹30

@@ -3,6 +3,7 @@ import { RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import { sha256Hex, encryptOtp } from './delivery.crypto';
+import { processFirstOrderReferralAndBonusTx } from '../referral/referral.repository';
 
 type Actor = { id: string; role: RoleName };
 
@@ -918,6 +919,7 @@ export const completeDeliveryWithOtpTx = (
                         actorRole: actor.role,
                     },
                 });
+                await processFirstOrderReferralAndBonusTx(tx, order.id, order.patientId, order.totalPaise);
                 return { success: true, orderId: order.id, status: 'DELIVERED', paymentMethod: cleanPaymentMethod };
             }
 
@@ -1014,6 +1016,8 @@ export const completeDeliveryWithOtpTx = (
             await tx.orderStatusHistory.create({
                 data: { orderId: delivery.orderId, fromStatus: delivery.order.status, toStatus: 'DELIVERED', actorId: actor.id, actorRole: actor.role },
             });
+
+            await processFirstOrderReferralAndBonusTx(tx, delivery.orderId, delivery.order.patientId, delivery.order.totalPaise);
 
             // 1. Track COD Cash Collection idempotently (ONLY if payment is COD)
             if (actualUserId && cleanPaymentMethod === 'COD') {
