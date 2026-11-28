@@ -6,7 +6,7 @@ let io: SocketIOServer | null = null;
 export const initSocket = (httpServer: HttpServer) => {
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: process.env.FRONTEND_URL || '*',
+      origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       credentials: true,
     },
@@ -23,7 +23,7 @@ export const initSocket = (httpServer: HttpServer) => {
       socket.join(`role:${role.trim().toUpperCase()}`);
     }
 
-    console.log('[socket] client connected | userId:', userId, '| role:', role, '| total clients:', io?.engine.clientsCount);
+    console.log(`⚡ Socket connected: ${socket.id} | user: ${userId} | role: ${role}`);
 
     socket.on('join_user_room', (uid: string) => {
       if (uid) socket.join(`user:${uid}`);
@@ -31,10 +31,6 @@ export const initSocket = (httpServer: HttpServer) => {
 
     socket.on('join_role_room', (r: string) => {
       if (r) socket.join(`role:${String(r).trim().toUpperCase()}`);
-    });
-
-    socket.on('disconnect', () => {
-      console.log('[socket] client disconnected | userId:', userId);
     });
   });
 
@@ -46,14 +42,17 @@ export const getIO = (): SocketIOServer | null => io;
 
 export const emitToUser = (userId: string, event: string, payload: any) => {
   if (!io || !userId) return;
-  console.log('[socket] emitToUser', event, '-> user:', userId);
   io.to(`user:${userId}`).emit(event, payload);
 };
 
 export const emitToRoles = (roles: string[], event: string, payload: any) => {
-  if (!io) return;
+  if (!io) {
+    console.warn('⚠️ Socket.io not initialized! Check server.ts -> initSocket(server)');
+    return;
+  }
+
   const normalized = (roles || []).map((r) => String(r).trim().toUpperCase());
-  console.log('[socket] emitToRoles', event, '-> roles:', normalized, '| connected clients:', io.engine.clientsCount);
+  console.log(`📢 Emitting "${event}" to roles:`, normalized);
 
   if (normalized.length === 0 || normalized.includes('ALL')) {
     io.emit(event, payload);

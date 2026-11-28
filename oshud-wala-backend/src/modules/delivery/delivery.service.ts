@@ -1,10 +1,9 @@
-import { PrismaClient, RoleName } from '@prisma/client';
+import { RoleName } from '@prisma/client';
+import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './delivery.repository';
 import { decryptOtp } from './delivery.crypto';
 import { enqueueNotification } from '../notification/notification.queue';
-
-const prisma = new PrismaClient();
 
 type Actor = { id: string; role: RoleName };
 
@@ -34,6 +33,13 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
     const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
 
     try {
+        // Resolve exact User.id of the rider (works whether riderId is User.id or RiderProfile.id)
+        const riderProfile = await prisma.riderProfile.findFirst({
+            where: { OR: [{ userId: riderId }, { id: riderId }] },
+            select: { userId: true },
+        });
+        const targetRiderUserId = riderProfile?.userId || riderId;
+
         const orders = await prisma.order.findMany({
             where: { id: { in: uniqueOrderIds } },
             select: { id: true, orderNumber: true, patientId: true },
@@ -42,7 +48,7 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
         // 1. Notify Rider about assigned deliveries
         const orderNumbers = orders.map((o) => `#${o.orderNumber}`).join(', ');
         await enqueueNotification({
-            userId: riderId,
+            userId: targetRiderUserId,
             category: 'DELIVERY',
             eventType: 'DELIVERY_ASSIGNED',
             title:

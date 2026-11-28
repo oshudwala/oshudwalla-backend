@@ -3,7 +3,7 @@ import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
 import { sendFcmPush } from '../../config/firebase';
 
-export const enqueueNotification = async (payload: {
+export interface NotificationPayload {
   userId: string;
   title: string;
   body: string;
@@ -11,7 +11,9 @@ export const enqueueNotification = async (payload: {
   category?: any;
   eventType?: string;
   priority?: any;
-}) => {
+}
+
+export const enqueueNotification = async (payload: NotificationPayload) => {
   if (!payload.userId || !payload.title || !payload.body) return null;
 
   // 1. Save to PostgreSQL
@@ -25,10 +27,11 @@ export const enqueueNotification = async (payload: {
     priority: payload.priority || 'NORMAL',
   });
 
-  // 2. Instant Real-time WebSocket Push (0ms delay)
+  // 2. Instant Real-time WebSocket Push
   emitToUser(payload.userId, 'new_notification', saved);
+  console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
-  // 3. Android FCM Push — Fire-and-forget (API response slow hobe na)
+  // 3. Android FCM Push (Non-blocking background)
   void (async () => {
     try {
       const deviceTokens = await prisma.deviceToken.findMany({
@@ -48,4 +51,51 @@ export const enqueueNotification = async (payload: {
   })();
 
   return saved;
+};
+
+/**
+ * Notify Pharmacy Staff (for target pharmacy) + ALL active SUPER_ADMIN users
+ */
+export const notifyPharmacyAndAdmins = async (
+  pharmacyId: string | null | undefined,
+  payload: Omit<NotificationPayload, 'userId'>
+) => {
+  try {
+    const targetUserIds = new Set<string>();
+
+    // 1. Pharmacy Staff of the target pharmacy
+    if (pharmacyId) {
+      const staffList = await prisma.pharmacyStaff.findMany({
+        where: { pharmacyId, isActive: true },
+        select: { userId: true },
+      });
+      staffList.forEach((s) => targetUserIds.add(s.userId));
+    }
+
+    // 2. All active SUPER_ADMIN users
+    const admins = await prisma.user.findMany({
+      where: {
+        status: 'ACTIVE',
+        role: { name: 'SUPER_ADMIN' },
+      },
+      select: { id: true },
+    });
+    admins.forEach((a) => targetUserIds.add(a.id));
+
+    if (targetUserIds.size === 0) {
+      console.warn('⚠️ [Notification] No pharmacy staff or super admin found to notify.');
+      return;
+    }
+
+    await Promise.allSettled(
+      Array.from(targetUserIds).map((uid) =>
+        enqueueNotification({
+          userId: uid,
+          ...payload,
+        })
+      )
+    );
+  } catch (err) {
+    console.warn('notifyPharmacyAndAdmins warning:', err);
+  }
 };

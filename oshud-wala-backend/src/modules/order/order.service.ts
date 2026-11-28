@@ -1,9 +1,7 @@
-import { OrderStatus, PrismaClient, RoleName } from '@prisma/client';
+import { OrderStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './order.repository';
-import { enqueueNotification } from '../notification/notification.queue';
-
-const prisma = new PrismaClient();
+import { enqueueNotification, notifyPharmacyAndAdmins } from '../notification/notification.queue';
 
 type Actor = { id: string; role: RoleName };
 
@@ -12,36 +10,6 @@ const ALLOWED_PHARMACY_TRANSITIONS: Record<string, OrderStatus[]> = {
     ACCEPTED: ['PREPARING', 'READY_FOR_PICKUP'],
     PREPARING: ['READY_FOR_PICKUP'],
     READY_FOR_PICKUP: ['PREPARING', 'RIDER_ASSIGNED'],
-};
-
-// Helper: Notify all active staff of a pharmacy
-const notifyPharmacyStaff = async (
-    pharmacyId: string | null | undefined,
-    payload: { title: string; body: string; eventType: string; data?: any; priority?: string }
-) => {
-    if (!pharmacyId) return;
-    try {
-        const staffList = await prisma.pharmacyStaff.findMany({
-            where: { pharmacyId, isActive: true },
-            select: { userId: true },
-        });
-
-        await Promise.allSettled(
-            staffList.map((staff) =>
-                enqueueNotification({
-                    userId: staff.userId,
-                    category: 'ORDER',
-                    eventType: payload.eventType,
-                    title: payload.title,
-                    body: payload.body,
-                    data: payload.data || {},
-                    priority: payload.priority || 'HIGH',
-                })
-            )
-        );
-    } catch (err) {
-        console.warn('notifyPharmacyStaff warning:', err);
-    }
 };
 
 // Helper: Build status-specific message for patient
@@ -126,11 +94,12 @@ export const placeOrder = async (body: any, actor: Actor) => {
             priority: 'NORMAL',
         });
 
-        // 2. Notify Fulfilling Pharmacy Staff
-        await notifyPharmacyStaff(createdOrder?.pharmacyId, {
+        // 2. Notify Fulfilling Pharmacy Staff + Super Admin
+        await notifyPharmacyAndAdmins(createdOrder?.pharmacyId, {
+            category: 'ORDER',
             eventType: 'NEW_ORDER_RECEIVED',
             title: `New Order Received #${orderNumber}`,
-            body: `A new medicine order ${totalRupees ? `worth ${totalRupees} ` : ''}is awaiting your review.`,
+            body: `A new medicine order ${totalRupees ? `worth ${totalRupees} ` : ''}is awaiting review.`,
             data: {
                 orderId,
                 orderNumber,
@@ -248,7 +217,7 @@ export const cancelOrder = async (orderId: string, cancelReason: string | null |
         actor
     );
 
-    // Notify Patient & Pharmacy Staff
+    // Notify Patient, Pharmacy Staff & Super Admin
     try {
         const orderNumber = cancelledOrder?.orderNumber || (order as any).orderNumber || order.id;
 
@@ -271,7 +240,8 @@ export const cancelOrder = async (orderId: string, cancelReason: string | null |
             });
         }
 
-        await notifyPharmacyStaff(order.pharmacyId, {
+        await notifyPharmacyAndAdmins(order.pharmacyId, {
+            category: 'ORDER',
             eventType: 'ORDER_CANCELLED',
             title: `Order Cancelled #${orderNumber}`,
             body: cleanReason

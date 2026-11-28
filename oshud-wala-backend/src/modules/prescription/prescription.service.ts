@@ -1,9 +1,8 @@
 import { PrescriptionStatus, RoleName } from '@prisma/client';
-import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './prescription.repository';
 import { PRESCRIPTION_CLEANUP_DELAY_MS, schedulePrescriptionImageCleanup } from './prescription.cleanup';
-import { enqueueNotification } from '../notification/notification.queue';
+import { enqueueNotification, notifyPharmacyAndAdmins } from '../notification/notification.queue';
 
 type Actor = { id: string; role: RoleName };
 
@@ -36,29 +35,20 @@ export const submitPrescription = async (body: any, actor: Actor) => {
         body.files.map((f: any) => f.storageKey)
     );
 
-    // Notify pharmacy staff via DB + WebSocket + Android FCM
+    // Notify Pharmacy Staff + Super Admin (DB + WebSocket + Android FCM)
     try {
-        const staff = await prisma.pharmacyStaff.findMany({
-            where: { pharmacyId: targetPharmacyId, isActive: true },
-            select: { userId: true },
+        await notifyPharmacyAndAdmins(targetPharmacyId, {
+            category: 'PRESCRIPTION',
+            eventType: 'PRESCRIPTION_SUBMITTED',
+            title: `New Prescription Uploaded (#${created.prescriptionNumber})`,
+            body: `Patient submitted prescription #${created.prescriptionNumber} for pharmacist audit & verification.`,
+            data: {
+                prescriptionId: created.id,
+                prescriptionNumber: created.prescriptionNumber,
+                link: '/pharmacy/prescriptions',
+            },
+            priority: 'HIGH',
         });
-        await Promise.allSettled(
-            staff.map((s) =>
-                enqueueNotification({
-                    userId: s.userId,
-                    category: 'PRESCRIPTION',
-                    eventType: 'PRESCRIPTION_SUBMITTED',
-                    title: `New Prescription Awaiting Audit (#${created.prescriptionNumber})`,
-                    body: `Patient submitted prescription #${created.prescriptionNumber} for pharmacist audit & verification.`,
-                    data: {
-                        prescriptionId: created.id,
-                        prescriptionNumber: created.prescriptionNumber,
-                        link: '/pharmacy/prescriptions',
-                    },
-                    priority: 'HIGH',
-                })
-            )
-        );
     } catch (err) {
         console.warn('submitPrescription notification warning:', err);
     }
