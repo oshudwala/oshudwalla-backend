@@ -23,6 +23,8 @@ export const initSocket = (httpServer: HttpServer) => {
       socket.join(`role:${role.trim().toUpperCase()}`);
     }
 
+    console.log('[socket] client connected | userId:', userId, '| role:', role, '| total clients:', io?.engine.clientsCount);
+
     socket.on('join_user_room', (uid: string) => {
       if (uid) socket.join(`user:${uid}`);
     });
@@ -32,7 +34,7 @@ export const initSocket = (httpServer: HttpServer) => {
     });
 
     socket.on('disconnect', () => {
-      // Cleanup handled automatically by Socket.io
+      console.log('[socket] client disconnected | userId:', userId);
     });
   });
 
@@ -44,12 +46,14 @@ export const getIO = (): SocketIOServer | null => io;
 
 export const emitToUser = (userId: string, event: string, payload: any) => {
   if (!io || !userId) return;
+  console.log('[socket] emitToUser', event, '-> user:', userId);
   io.to(`user:${userId}`).emit(event, payload);
 };
 
 export const emitToRoles = (roles: string[], event: string, payload: any) => {
   if (!io) return;
   const normalized = (roles || []).map((r) => String(r).trim().toUpperCase());
+  console.log('[socket] emitToRoles', event, '-> roles:', normalized, '| connected clients:', io.engine.clientsCount);
 
   if (normalized.length === 0 || normalized.includes('ALL')) {
     io.emit(event, payload);
