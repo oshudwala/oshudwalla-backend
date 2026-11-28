@@ -71,16 +71,16 @@ export const placeOrder = async (body: any, actor: Actor) => {
         Boolean(body.useCoins)
     );
 
-    // Fire-and-forget notifications (DB + WebSocket + Android FCM)
-    try {
-        const orderId = createdOrder?.id;
-        const orderNumber = createdOrder?.orderNumber || orderId || 'NEW';
-        const totalRupees = createdOrder?.totalPaise
-            ? `₹${(createdOrder.totalPaise / 100).toFixed(2)}`
-            : '';
+    // Non-blocking notifications (DB + WebSocket + Android FCM)
+    const orderId = createdOrder?.id;
+    const orderNumber = createdOrder?.orderNumber || orderId || 'NEW';
+    const totalRupees = createdOrder?.totalPaise
+        ? `₹${(createdOrder.totalPaise / 100).toFixed(2)}`
+        : '';
 
+    void Promise.allSettled([
         // 1. Notify Patient
-        await enqueueNotification({
+        enqueueNotification({
             userId: actor.id,
             category: 'ORDER',
             eventType: 'ORDER_PLACED',
@@ -92,10 +92,9 @@ export const placeOrder = async (body: any, actor: Actor) => {
                 link: `/orders?order=${orderId}`,
             },
             priority: 'NORMAL',
-        });
-
+        }),
         // 2. Notify Fulfilling Pharmacy Staff + Super Admin
-        await notifyPharmacyAndAdmins(createdOrder?.pharmacyId, {
+        notifyPharmacyAndAdmins(createdOrder?.pharmacyId, {
             category: 'ORDER',
             eventType: 'NEW_ORDER_RECEIVED',
             title: `New Order Received #${orderNumber}`,
@@ -106,16 +105,34 @@ export const placeOrder = async (body: any, actor: Actor) => {
                 link: '/pharmacy/orders',
             },
             priority: 'HIGH',
-        });
-    } catch (err) {
-        console.warn('placeOrder notification warning:', err);
-    }
+        }),
+    ]).catch((err) => console.warn('placeOrder notification warning:', err));
 
     return createdOrder;
 };
 
 export const createWalkInOrder = async (body: any, actor: Actor) => {
-    return await repo.createWalkInOrderTx(body, actor);
+    const created: any = await repo.createWalkInOrderTx(body, actor);
+
+    // Non-blocking: Notify Patient (Approved & Preparing)
+    if (created?.patientId) {
+        void enqueueNotification({
+            userId: created.patientId,
+            category: 'ORDER',
+            eventType: 'ORDER_PREPARING',
+            title: `Order Approved & Preparing #${created.orderNumber}`,
+            body: 'Your prescription has been approved and the pharmacy is now preparing your medicines.',
+            data: {
+                orderId: created.id,
+                orderNumber: created.orderNumber,
+                status: created.status,
+                link: `/orders?order=${created.id}`,
+            },
+            priority: 'HIGH',
+        }).catch((err) => console.warn('createWalkInOrder notification warning:', err));
+    }
+
+    return created;
 };
 
 export const getMyOrders = async (patientId: string) => {
@@ -169,29 +186,42 @@ export const updateOrderStatus = async (
     const cleanReason = reason ? String(reason).trim() : null;
     const updatedOrder: any = await repo.transitionOrderStatusTx(order, toStatus, cleanReason, actor);
 
-    // Notify Patient about status update
-    try {
-        const orderNumber = updatedOrder?.orderNumber || (order as any).orderNumber || order.id;
-        const copy = getStatusNotificationCopy(orderNumber, toStatus, cleanReason);
+    const orderNumber = updatedOrder?.orderNumber || (order as any).orderNumber || order.id;
+    const copy = getStatusNotificationCopy(orderNumber, toStatus, cleanReason);
 
-        if (order.patientId) {
-            await enqueueNotification({
-                userId: order.patientId,
-                category: toStatus === 'READY_FOR_PICKUP' || toStatus === 'RIDER_ASSIGNED' ? 'DELIVERY' : 'ORDER',
-                eventType: `ORDER_${toStatus}`,
-                title: copy.title,
-                body: copy.body,
-                data: {
-                    orderId: order.id,
-                    orderNumber,
-                    status: toStatus,
-                    link: `/orders?order=${order.id}`,
-                },
-                priority: toStatus === 'REJECTED' || toStatus === 'RIDER_ASSIGNED' ? 'HIGH' : 'NORMAL',
-            });
-        }
-    } catch (err) {
-        console.warn('updateOrderStatus notification warning:', err);
+    // 1. Notify Patient about status update (Non-blocking)
+    if (order.patientId) {
+        void enqueueNotification({
+            userId: order.patientId,
+            category: toStatus === 'READY_FOR_PICKUP' || toStatus === 'RIDER_ASSIGNED' ? 'DELIVERY' : 'ORDER',
+            eventType: `ORDER_${toStatus}`,
+            title: copy.title,
+            body: copy.body,
+            data: {
+                orderId: order.id,
+                orderNumber,
+                status: toStatus,
+                link: `/orders?order=${order.id}`,
+            },
+            priority: toStatus === 'REJECTED' || toStatus === 'RIDER_ASSIGNED' ? 'HIGH' : 'NORMAL',
+        }).catch((err) => console.warn('updateOrderStatus patient notification warning:', err));
+    }
+
+    // 2. When Pharmacy clicks "Packed" (READY_FOR_PICKUP) -> Notify Super Admin to assign a Rider
+    if (toStatus === 'READY_FOR_PICKUP') {
+        void notifyPharmacyAndAdmins(null, {
+            category: 'DELIVERY',
+            eventType: 'ORDER_READY_FOR_PICKUP',
+            title: `Order Packed & Ready #${orderNumber}`,
+            body: `Order #${orderNumber} is packed by the pharmacy and ready for rider assignment.`,
+            data: {
+                orderId: order.id,
+                orderNumber,
+                status: 'READY_FOR_PICKUP',
+                link: '/admin/orders',
+            },
+            priority: 'HIGH',
+        }).catch((err) => console.warn('updateOrderStatus admin notification warning:', err));
     }
 
     return updatedOrder;
@@ -217,30 +247,29 @@ export const cancelOrder = async (orderId: string, cancelReason: string | null |
         actor
     );
 
-    // Notify Patient, Pharmacy Staff & Super Admin
-    try {
-        const orderNumber = cancelledOrder?.orderNumber || (order as any).orderNumber || order.id;
+    const orderNumber = cancelledOrder?.orderNumber || (order as any).orderNumber || order.id;
 
-        if (order.patientId) {
-            await enqueueNotification({
-                userId: order.patientId,
-                category: 'ORDER',
-                eventType: 'ORDER_CANCELLED',
-                title: `Order Cancelled #${orderNumber}`,
-                body: cleanReason
-                    ? `Your order has been cancelled. Reason: ${cleanReason}`
-                    : 'Your order has been cancelled successfully.',
-                data: {
-                    orderId: order.id,
-                    orderNumber,
-                    status: 'CANCELLED',
-                    link: `/orders?order=${order.id}`,
-                },
-                priority: 'NORMAL',
-            });
-        }
-
-        await notifyPharmacyAndAdmins(order.pharmacyId, {
+    // Non-blocking: Notify Patient, Pharmacy Staff & Super Admin
+    void Promise.allSettled([
+        order.patientId
+            ? enqueueNotification({
+                  userId: order.patientId,
+                  category: 'ORDER',
+                  eventType: 'ORDER_CANCELLED',
+                  title: `Order Cancelled #${orderNumber}`,
+                  body: cleanReason
+                      ? `Your order has been cancelled. Reason: ${cleanReason}`
+                      : 'Your order has been cancelled successfully.',
+                  data: {
+                      orderId: order.id,
+                      orderNumber,
+                      status: 'CANCELLED',
+                      link: `/orders?order=${order.id}`,
+                  },
+                  priority: 'NORMAL',
+              })
+            : Promise.resolve(),
+        notifyPharmacyAndAdmins(order.pharmacyId, {
             category: 'ORDER',
             eventType: 'ORDER_CANCELLED',
             title: `Order Cancelled #${orderNumber}`,
@@ -253,10 +282,8 @@ export const cancelOrder = async (orderId: string, cancelReason: string | null |
                 link: '/pharmacy/orders',
             },
             priority: 'NORMAL',
-        });
-    } catch (err) {
-        console.warn('cancelOrder notification warning:', err);
-    }
+        }),
+    ]).catch((err) => console.warn('cancelOrder notification warning:', err));
 
     return cancelledOrder;
 };

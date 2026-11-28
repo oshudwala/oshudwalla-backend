@@ -32,10 +32,11 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
     const uniqueOrderIds = Array.from(new Set(orderIds));
     const result: any = await repo.assignOrdersToRiderTx(riderId, uniqueOrderIds, actor);
 
-    // Instant non-blocking parallel push to Rider + Patient (DB + Socket.io + Android FCM)
+    // Instant non-blocking parallel push -> Rider + User (Patient)
     void (async () => {
         try {
             const targetRiderUserId: string = result.riderUserId;
+            const riderName: string = result.riderName || 'Delivery Partner';
             const orders: Array<{ id: string; orderNumber: string; patientId: string | null }> =
                 result.assignedOrders || [];
 
@@ -67,11 +68,12 @@ export const assignDeliveries = async (riderId: string, orderIds: string[], acto
                             userId: o.patientId as string,
                             category: 'DELIVERY',
                             eventType: 'ORDER_RIDER_ASSIGNED',
-                            title: `Delivery Rider Assigned #${o.orderNumber || o.id}`,
-                            body: 'A delivery partner has been assigned and is heading to the pharmacy to pick up your medicines.',
+                            title: `Rider Assigned #${o.orderNumber || o.id}`,
+                            body: `${riderName} has been assigned to deliver your order #${o.orderNumber || o.id}.`,
                             data: {
                                 orderId: o.id,
                                 orderNumber: o.orderNumber,
+                                riderName,
                                 status: 'RIDER_ASSIGNED',
                                 link: `/orders?order=${o.id}`,
                             },
@@ -98,27 +100,44 @@ export const getMyDeliveries = async (riderId: string, actor: Actor) => {
 export const scanPickupQr = async (qrToken: string, actor: Actor) => {
     const result: any = await repo.scanPickupQrTx(qrToken, actor.id, actor);
 
-    try {
-        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
-        if (patientId) {
-            await enqueueNotification({
-                userId: patientId,
-                category: 'DELIVERY',
-                eventType: 'ORDER_OUT_FOR_DELIVERY',
-                title: `Out for Delivery #${orderNumber}`,
-                body: 'Your delivery rider has picked up your medicines from the pharmacy and is on the way!',
-                data: {
-                    orderId,
-                    orderNumber,
-                    status: 'OUT_FOR_DELIVERY',
-                    link: `/orders?order=${orderId}`,
-                },
-                priority: 'HIGH',
-            });
+    // Non-blocking: Notify every patient in the scanned batch that order is Out for Delivery
+    void (async () => {
+        try {
+            const scannedOrderIds: string[] = Array.isArray(result?.orders)
+                ? result.orders.map((o: any) => o.id).filter(Boolean)
+                : [];
+
+            if (scannedOrderIds.length > 0) {
+                const dbOrders = await prisma.order.findMany({
+                    where: { id: { in: scannedOrderIds } },
+                    select: { id: true, orderNumber: true, patientId: true },
+                });
+
+                await Promise.allSettled(
+                    dbOrders
+                        .filter((o) => o.patientId)
+                        .map((o) =>
+                            enqueueNotification({
+                                userId: o.patientId as string,
+                                category: 'DELIVERY',
+                                eventType: 'ORDER_OUT_FOR_DELIVERY',
+                                title: `Out for Delivery #${o.orderNumber}`,
+                                body: 'Your delivery rider has picked up your medicines from the pharmacy and is on the way!',
+                                data: {
+                                    orderId: o.id,
+                                    orderNumber: o.orderNumber,
+                                    status: 'OUT_FOR_DELIVERY',
+                                    link: `/orders?order=${o.id}`,
+                                },
+                                priority: 'HIGH',
+                            })
+                        )
+                );
+            }
+        } catch (err) {
+            console.warn('scanPickupQr notification warning:', err);
         }
-    } catch (err) {
-        console.warn('scanPickupQr notification warning:', err);
-    }
+    })();
 
     return result;
 };
@@ -126,28 +145,31 @@ export const scanPickupQr = async (qrToken: string, actor: Actor) => {
 export const markArrived = async (deliveryId: string, actor: Actor) => {
     const result: any = await repo.markArrivedAndGenerateOtpTx(deliveryId, actor.id, actor);
 
-    try {
-        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
-        if (patientId) {
-            await enqueueNotification({
-                userId: patientId,
-                category: 'DELIVERY',
-                eventType: 'RIDER_ARRIVED',
-                title: `Rider Arrived at Your Location #${orderNumber}`,
-                body: 'Your delivery partner has arrived. Please open your order to share the delivery OTP.',
-                data: {
-                    orderId,
-                    orderNumber,
-                    deliveryId,
-                    status: 'ARRIVED',
-                    link: `/orders?order=${orderId}`,
-                },
-                priority: 'HIGH',
-            });
+    // Non-blocking: Notify Patient that Rider has arrived
+    void (async () => {
+        try {
+            const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
+            if (patientId) {
+                await enqueueNotification({
+                    userId: patientId,
+                    category: 'DELIVERY',
+                    eventType: 'RIDER_ARRIVED',
+                    title: `Rider Arrived at Your Location #${orderNumber}`,
+                    body: 'Your delivery partner has arrived. Please open your order to share the delivery OTP.',
+                    data: {
+                        orderId,
+                        orderNumber,
+                        deliveryId,
+                        status: 'ARRIVED',
+                        link: `/orders?order=${orderId}`,
+                    },
+                    priority: 'HIGH',
+                });
+            }
+        } catch (err) {
+            console.warn('markArrived notification warning:', err);
         }
-    } catch (err) {
-        console.warn('markArrived notification warning:', err);
-    }
+    })();
 
     return result;
 };
@@ -171,28 +193,31 @@ export const completeDelivery = async (
 ) => {
     const result: any = await repo.completeDeliveryWithOtpTx(deliveryId, actor.id, otp, actor, paymentMethod);
 
-    try {
-        const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
-        if (patientId) {
-            await enqueueNotification({
-                userId: patientId,
-                category: 'DELIVERY',
-                eventType: 'ORDER_DELIVERED',
-                title: `Order Delivered #${orderNumber}`,
-                body: 'Your medicines have been delivered successfully. Thank you for choosing Oshud Wala!',
-                data: {
-                    orderId,
-                    orderNumber,
-                    deliveryId,
-                    status: 'DELIVERED',
-                    link: `/orders?order=${orderId}`,
-                },
-                priority: 'NORMAL',
-            });
+    // Non-blocking: Notify Patient that order is Delivered
+    void (async () => {
+        try {
+            const { orderId, patientId, orderNumber } = await resolveOrderMeta(result);
+            if (patientId) {
+                await enqueueNotification({
+                    userId: patientId,
+                    category: 'DELIVERY',
+                    eventType: 'ORDER_DELIVERED',
+                    title: `Order Delivered #${orderNumber}`,
+                    body: 'Your medicines have been delivered successfully. Thank you for choosing Oshud Wala!',
+                    data: {
+                        orderId,
+                        orderNumber,
+                        deliveryId,
+                        status: 'DELIVERED',
+                        link: `/orders?order=${orderId}`,
+                    },
+                    priority: 'NORMAL',
+                });
+            }
+        } catch (err) {
+            console.warn('completeDelivery notification warning:', err);
         }
-    } catch (err) {
-        console.warn('completeDelivery notification warning:', err);
-    }
+    })();
 
     return result;
 };
