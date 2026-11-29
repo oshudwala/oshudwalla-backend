@@ -103,10 +103,12 @@ export const scanPickupQr = async (qrToken: string, actor: Actor) => {
     // Non-blocking: Notify every patient in the scanned batch that order is Out for Delivery
     void (async () => {
         try {
+            if (result?.alreadyVerified) return; // re-scan e notification jabe na
             const scannedOrderIds: string[] = Array.isArray(result?.orders)
                 ? result.orders.map((o: any) => o.id).filter(Boolean)
                 : [];
 
+            console.log(`📦 [ScanPickup] notifying ${scannedOrderIds.length} order(s)`);
             if (scannedOrderIds.length > 0) {
                 const dbOrders = await prisma.order.findMany({
                     where: { id: { in: scannedOrderIds } },
