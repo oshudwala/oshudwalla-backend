@@ -1,7 +1,7 @@
 # API REGISTRY
 
 *Note: Detailed API descriptions and live testing are available via the Swagger UI at `https://oshudwalla-backend-1.onrender.com/docs` (Live) or `http://localhost:8000/docs` (Local).*
-
+ 
 | # | Module | Method | URL | Auth | Roles | Request Body (JSON Example) | Status | Auto Test | Approved |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | Auth | POST | `/api/v1/auth/register` | No | Public (PATIENT) | `{"fullName": "Test", "phone": "9876543210", "password": "Pass"}` | Implemented | Passed | Yes |
