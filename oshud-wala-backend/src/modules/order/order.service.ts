@@ -250,3 +250,28 @@ export const cancelOrder = async (
 
     return updated;
 };
+
+export const getPharmacyOrdersForCurrentUser = async (actor: Actor) => {
+    return getPharmacyOrders(actor);
+};
+
+export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
+    const order = await orderRepo.findOrderWithDetails(orderId);
+    if (!order) throw new ApiError(404, 'Order not found');
+
+    if (actor.role === 'PATIENT' && order.patientId !== actor.id) {
+        throw new ApiError(403, 'You are not authorized to view this invoice');
+    }
+
+    if (actor.role === 'PHARMACY' || actor.role === 'RECEPTIONIST') {
+        const link = await orderRepo.findActiveOwnerLink(actor.id, order.pharmacyId);
+        if (!link) {
+            const primary = await orderRepo.findPrimaryPharmacy();
+            if (!primary || primary.id !== order.pharmacyId) {
+                throw new ApiError(403, 'You are not authorized to view this invoice');
+            }
+        }
+    }
+
+    return order;
+};

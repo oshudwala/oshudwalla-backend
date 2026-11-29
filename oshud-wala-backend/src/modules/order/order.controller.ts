@@ -9,7 +9,7 @@ import { generateInvoicePdf } from './order.invoice';
 const actorOf = (req: AuthRequest) => ({ id: req.user!.userId, role: req.user!.role as RoleName });
 
 export const placeOrder = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.placeOrder(req.body, actorOf(req));
+    const data = await service.placeOrder(req.user!.userId, req.body, actorOf(req));
     res.status(201).json(new ApiResponse(201, data, 'COD order placed successfully'));
 });
 
@@ -24,7 +24,7 @@ export const getMyOrders = asyncHandler(async (req: AuthRequest, res: Response) 
 });
 
 export const getPharmacyOrders = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.getPharmacyOrders(req.params.pharmacyId, actorOf(req));
+    const data = await service.getPharmacyOrders(actorOf(req), req.params.pharmacyId);
     res.status(200).json(new ApiResponse(200, data, 'Pharmacy orders retrieved'));
 });
 
@@ -48,7 +48,3 @@ export const downloadOrderInvoicePdf = asyncHandler(async (req: AuthRequest, res
     generateInvoicePdf(order, res);
 });
 
-export const verifyOrderPrescription = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.verifyOrderPrescription(req.params.id, actorOf(req));
-    res.status(200).json(new ApiResponse(200, data, 'Order prescription verified successfully'));
-});
