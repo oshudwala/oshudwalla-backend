@@ -61,7 +61,7 @@ export const createWalkInOrderSchema = z.object({
 });
 
 export const updateOrderStatusSchema = z.object({
-    params: z.object({ id: z.string().uuid('Invalid order id') }),
+    params: z.object({ id: z.string().trim().min(1, 'Order id or orderNumber is required') }),
     body: z.object({
         status: z.enum(['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'REJECTED']),
         reason: z.string().trim().max(300).optional().nullable(),
@@ -69,7 +69,7 @@ export const updateOrderStatusSchema = z.object({
 });
 
 export const cancelOrderSchema = z.object({
-    params: z.object({ id: z.string().uuid('Invalid order id') }),
+    params: z.object({ id: z.string().trim().min(1, 'Order id or orderNumber is required') }),
     body: z.object({
         cancelReason: z.string().trim().max(300).optional().nullable(),
     }),

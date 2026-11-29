@@ -17,7 +17,10 @@ export const findPrimaryPharmacy = () =>
     prisma.pharmacy.findFirst({ where: { isPrimary: true, status: 'ACTIVE' } });
 
 export const findOrderById = (id: string) =>
-    prisma.order.findUnique({ where: { id }, include: { items: true } });
+    prisma.order.findFirst({
+        where: isUuid(id) ? { OR: [{ id }, { orderNumber: id }] } : { orderNumber: id },
+        include: { items: true },
+    });
 
 export const findOrderWithDetails = (id: string) =>
     prisma.order.findUnique({
