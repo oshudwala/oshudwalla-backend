@@ -239,92 +239,14 @@ export const cancelOrder = async (
 
     const updated = await orderRepo.transitionOrderStatusTx(order, 'CANCELLED', cancelReason, actor);
 
-    const orderNumber = cancelledOrder?.orderNumber || (order as any).orderNumber || order.id;
+    void enqueueNotification({
+        userId: order.patientId,
+        category: 'ORDER',
+        eventType: 'ORDER_CANCELLED',
+        title: `Order #${order.orderNumber} Cancelled`,
+        body: cancelReason || 'Your order has been cancelled.',
+        data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
+    });
 
-    // Non-blocking: Notify Patient, Pharmacy Staff & Super Admin
-    void Promise.allSettled([
-        order.patientId
-            ? enqueueNotification({
-                  userId: order.patientId,
-                  category: 'ORDER',
-                  eventType: 'ORDER_CANCELLED',
-                  title: `Order Cancelled #${orderNumber}`,
-                  body: cleanReason
-                      ? `Your order has been cancelled. Reason: ${cleanReason}`
-                      : 'Your order has been cancelled successfully.',
-                  data: {
-                      orderId: order.id,
-                      orderNumber,
-                      status: 'CANCELLED',
-                      link: `/orders?order=${order.id}`,
-                  },
-                  priority: 'NORMAL',
-              })
-            : Promise.resolve(),
-        notifyPharmacyAndAdmins(order.pharmacyId, {
-            category: 'ORDER',
-            eventType: 'ORDER_CANCELLED',
-            title: `Order Cancelled #${orderNumber}`,
-            body: cleanReason
-                ? `Order #${orderNumber} was cancelled. Reason: ${cleanReason}`
-                : `Order #${orderNumber} has been cancelled.`,
-            data: {
-                orderId: order.id,
-                orderNumber,
-                link: '/pharmacy/orders',
-            },
-            priority: 'NORMAL',
-        }),
-    ]).catch((err) => console.warn('cancelOrder notification warning:', err));
-
-    return cancelledOrder;
-};
-
-export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
-    const order = await repo.findOrderWithDetails(orderId);
-    if (!order) throw new ApiError(404, 'Order not found');
-
-    if (actor.role === 'PATIENT' && order.patientId !== actor.id) {
-        throw new ApiError(403, 'You can only view invoices for your own orders');
-    }
-    if (actor.role === 'PHARMACY') {
-        const link = await repo.findActiveOwnerLink(actor.id, order.pharmacyId);
-        if (!link) {
-            const primary = await repo.findPrimaryPharmacy();
-            if (primary && primary.id !== order.pharmacyId) {
-                throw new ApiError(403, 'You can only view invoices for your own pharmacy orders');
-            }
-        }
-    }
-    const subtotal = Number(order.subtotalPaise || 0) / 100;
-    const packagingFee = 6;
-    const platformFee =
-        subtotal <= 0 ? 0 :
-        subtotal < 999 ? 9 :
-        subtotal < 1999 ? 12 :
-        subtotal < 2999 ? 15 :
-        subtotal < 3999 ? 20 :
-        subtotal < 5000 ? 25 : 30;
-
-    return {
-        ...order,
-        packageFee: packagingFee,
-        packagingFee,
-        platformFee,
-    };
-};
-
-xport const verifyOrderPrescription = async (orderId: string, actor: Actor) => {
-    const order = await repo.findOrderById(orderId);
-    if (!order) throw new ApiError(404, 'Order not found');
-    if (actor.role !== 'SUPER_ADMIN') {
-        const link = await repo.findActiveOwnerLink(actor.id, order.pharmacyId);
-        if (!link) {
-            const primary = await repo.findPrimaryPharmacy();
-            if (primary && primary.id !== order.pharmacyId) {
-                throw new ApiError(403, 'You can only verify orders for your own pharmacy');
-            }
-        }
-    }
-    return await repo.verifyOrderPrescriptionTx(order.id, actor);
+    return updated;
 };
