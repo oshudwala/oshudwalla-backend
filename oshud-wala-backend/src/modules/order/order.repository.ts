@@ -346,7 +346,6 @@ export const formatSingleOrder = (o: any) => {
         otp = String(1000 + (hashNum % 9000));
     }
 
-    // Persist the computed OTP to deliveryAddress if not yet saved
     if (!(o.deliveryAddress as any)?.deliveryOtp) {
         prisma.order.update({
             where: { id: o.id },
@@ -389,6 +388,20 @@ export const formatSingleOrder = (o: any) => {
               vehicle: 'Express Courier Partner',
           }
         : null;
+
+    const STATUS_RANK: Record<string, number> = {
+        PENDING_PHARMACY_REVIEW: 1,
+        AWAITING_CUSTOMER_CONFIRMATION: 1,
+        ACCEPTED: 2,
+        PREPARING: 2,
+        READY_FOR_PICKUP: 3,
+        RIDER_ASSIGNED: 4,
+        PICKED_UP: 5,
+        SHIPPED: 5,
+        OUT_FOR_DELIVERY: 5,
+        DELIVERED: 6,
+    };
+    const rank = STATUS_RANK[o.status] || 1;
 
     return {
         id: o.orderNumber || o.id,
@@ -437,10 +450,36 @@ export const formatSingleOrder = (o: any) => {
             requiresPrescription: Boolean(it.requiresPrescription),
         })),
         timeline: [
-            { status: 'Order Placed & Confirmed', time: new Date(o.placedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), completed: true },
-            { status: 'Pharmacy Approved & Packed', time: o.status !== 'PENDING_PHARMACY_REVIEW' ? 'Completed' : 'In Review', completed: o.status !== 'PENDING_PHARMACY_REVIEW' },
-            { status: 'Rider Out For Delivery', time: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) ? 'Dispatched' : 'Pending', completed: ['OUT_FOR_DELIVERY', 'SHIPPED', 'PICKED_UP', 'DELIVERED'].includes(o.status) },
-            { status: 'Delivered to Doorstep', time: o.status === 'DELIVERED' ? 'Delivered' : 'Pending', completed: o.status === 'DELIVERED' },
+            {
+                status: o.prescriptionId ? 'Prescription Uploaded & Order Created' : 'Order Placed & Confirmed',
+                time: new Date(o.placedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                completed: rank >= 1,
+            },
+            {
+                status: 'Pharmacy Approved & Preparing',
+                time: rank >= 2 ? 'Completed' : 'In Review',
+                completed: rank >= 2,
+            },
+            {
+                status: 'Packed & Ready for Pickup',
+                time: rank >= 3 ? 'Packed' : 'Pending',
+                completed: rank >= 3,
+            },
+            {
+                status: 'Rider Assigned',
+                time: rank >= 4 ? (assignedRider?.name ? `Assigned: ${assignedRider.name}` : 'Assigned') : 'Pending',
+                completed: rank >= 4,
+            },
+            {
+                status: 'Picked Up & Out for Delivery',
+                time: rank >= 5 ? 'On the Way' : 'Pending',
+                completed: rank >= 5,
+            },
+            {
+                status: 'Delivered (OTP Verified)',
+                time: rank >= 6 ? 'Delivered' : 'Pending',
+                completed: rank >= 6,
+            },
         ],
     };
 };

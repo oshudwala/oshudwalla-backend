@@ -4,12 +4,27 @@ import { Server as SocketIOServer, Socket } from 'socket.io';
 let io: SocketIOServer | null = null;
 
 export const initSocket = (httpServer: HttpServer) => {
+  const envOrigins = process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL.split(',').map((o) => o.trim()).filter(Boolean)
+    : [];
+
+  const allowedOrigins = Array.from(
+    new Set([
+      ...envOrigins,
+      'https://oshudwala.in',
+      'https://www.oshudwala.in',
+      'http://localhost:5173',
+      'http://localhost:3000',
+    ])
+  );
+
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : true,
+      origin: allowedOrigins.length > 0 ? allowedOrigins : true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       credentials: true,
     },
+    transports: ['polling', 'websocket'],
   });
 
   io.on('connection', (socket: Socket) => {
@@ -23,10 +38,13 @@ export const initSocket = (httpServer: HttpServer) => {
       socket.join(`role:${role.trim().toUpperCase()}`);
     }
 
-    console.log(`⚡ Socket connected: ${socket.id} | user: ${userId} | role: ${role}`);
+    console.log(`⚡ Socket connected: ${socket.id} | user: ${userId || 'GUEST'} | role: ${role || 'GUEST'}`);
 
     socket.on('join_user_room', (uid: string) => {
-      if (uid) socket.join(`user:${uid}`);
+      if (uid) {
+        socket.join(`user:${uid}`);
+        console.log(`⚡ Socket ${socket.id} joined room user:${uid}`);
+      }
     });
 
     socket.on('join_role_room', (r: string) => {
