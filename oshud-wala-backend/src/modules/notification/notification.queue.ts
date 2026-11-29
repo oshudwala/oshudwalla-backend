@@ -16,41 +16,46 @@ export interface NotificationPayload {
 export const enqueueNotification = async (payload: NotificationPayload) => {
   if (!payload.userId || !payload.title || !payload.body) return null;
 
-  // 1. Save to PostgreSQL
-  const saved = await notificationRepo.createInAppNotification({
-    userId: payload.userId,
-    category: payload.category || 'ORDER',
-    eventType: payload.eventType || 'ORDER_UPDATE',
-    title: payload.title,
-    body: payload.body,
-    data: payload.data || {},
-    priority: payload.priority || 'NORMAL',
-  });
+  try {
+    // 1. Save to PostgreSQL
+    const saved = await notificationRepo.createInAppNotification({
+      userId: payload.userId,
+      category: payload.category || 'ORDER',
+      eventType: payload.eventType || 'ORDER_UPDATE',
+      title: payload.title,
+      body: payload.body,
+      data: payload.data || {},
+      priority: payload.priority || 'NORMAL',
+    });
 
-  // 2. Instant Real-time WebSocket Push
-  emitToUser(payload.userId, 'new_notification', saved);
-  console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
+    // 2. Instant Real-time WebSocket Push
+    emitToUser(payload.userId, 'new_notification', saved);
+    console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
-  // 3. Android FCM Push (Non-blocking background)
-  void (async () => {
-    try {
-      const deviceTokens = await prisma.deviceToken.findMany({
-        where: { userId: payload.userId },
-        select: { token: true },
-      });
-      const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
-      if (tokens.length > 0) {
-        await sendFcmPush(tokens, payload.title, payload.body, {
-          notificationId: saved.id,
-          ...(payload.data || {}),
+    // 3. Android FCM Push (Non-blocking background)
+    void (async () => {
+      try {
+        const deviceTokens = await prisma.deviceToken.findMany({
+          where: { userId: payload.userId, isActive: true },
+          select: { token: true },
         });
+        const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
+        if (tokens.length > 0) {
+          await sendFcmPush(tokens, payload.title, payload.body, {
+            notificationId: saved.id,
+            ...(payload.data || {}),
+          });
+        }
+      } catch (err) {
+        console.warn('FCM background push warning:', err);
       }
-    } catch (err) {
-      console.warn('FCM background push warning:', err);
-    }
-  })();
+    })();
 
-  return saved;
+    return saved;
+  } catch (err) {
+    console.error(`❌ [Notification] Failed for user:${payload.userId} (${payload.title}):`, err);
+    return null;
+  }
 };
 
 /**
@@ -61,26 +66,30 @@ export const notifyPharmacyAndAdmins = async (
   payload: Omit<NotificationPayload, 'userId'>
 ) => {
   try {
-    const targetUserIds = new Set<string>();
+    const [staffList, admins] = await Promise.all([
+      pharmacyId
+        ? prisma.pharmacyStaff.findMany({
+            where: { pharmacyId, isActive: true },
+            select: { userId: true },
+          })
+        : Promise.resolve([]),
+      prisma.user.findMany({
+        where: {
+          status: 'ACTIVE',
+          role: { name: 'SUPER_ADMIN' },
+        },
+        select: { id: true },
+      }),
+    ]);
 
-    // 1. Pharmacy Staff of the target pharmacy
-    if (pharmacyId) {
-      const staffList = await prisma.pharmacyStaff.findMany({
-        where: { pharmacyId, isActive: true },
-        select: { userId: true },
-      });
-      staffList.forEach((s) => targetUserIds.add(s.userId));
-    }
+    const targetUserIds = new Set<string>([
+      ...staffList.map((s) => s.userId),
+      ...admins.map((a) => a.id),
+    ]);
 
-    // 2. All active SUPER_ADMIN users
-    const admins = await prisma.user.findMany({
-      where: {
-        status: 'ACTIVE',
-        role: { name: 'SUPER_ADMIN' },
-      },
-      select: { id: true },
-    });
-    admins.forEach((a) => targetUserIds.add(a.id));
+    console.log(
+      `📢 [notifyPharmacyAndAdmins] pharmacyId=${pharmacyId || 'NONE'} | staff=${staffList.length} | admins=${admins.length} | total=${targetUserIds.size}`
+    );
 
     if (targetUserIds.size === 0) {
       console.warn('⚠️ [Notification] No pharmacy staff or super admin found to notify.');
@@ -96,6 +105,6 @@ export const notifyPharmacyAndAdmins = async (
       )
     );
   } catch (err) {
-    console.warn('notifyPharmacyAndAdmins warning:', err);
+    console.error('❌ notifyPharmacyAndAdmins error:', err);
   }
 };

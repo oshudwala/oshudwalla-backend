@@ -321,18 +321,3 @@ export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
         platformFee,
     };
 };
-
-xport const verifyOrderPrescription = async (orderId: string, actor: Actor) => {
-    const order = await repo.findOrderById(orderId);
-    if (!order) throw new ApiError(404, 'Order not found');
-    if (actor.role !== 'SUPER_ADMIN') {
-        const link = await repo.findActiveOwnerLink(actor.id, order.pharmacyId);
-        if (!link) {
-            const primary = await repo.findPrimaryPharmacy();
-            if (primary && primary.id !== order.pharmacyId) {
-                throw new ApiError(403, 'You can only verify orders for your own pharmacy');
-            }
-        }
-    }
-    return await repo.verifyOrderPrescriptionTx(order.id, actor);
-};
