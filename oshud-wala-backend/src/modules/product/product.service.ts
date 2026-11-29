@@ -1,5 +1,6 @@
 import { Prisma, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
+import { prisma } from '../../config/prisma';
 import * as repo from './product.repository';
 
 type Actor = { id: string; role: RoleName };
@@ -8,7 +9,19 @@ const toSlug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
 export const listProducts = async (q: any) => {
     const where: Prisma.ProductWhereInput = { isActive: true };
-    if (q.categoryId) where.categoryId = q.categoryId;
+    if (q.categoryId) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.categoryId);
+        if (isUuid) {
+            where.categoryId = q.categoryId;
+        } else {
+            const cat = await prisma.category.findUnique({ where: { slug: q.categoryId } });
+            if (cat) {
+                where.categoryId = cat.id;
+            } else {
+                where.categoryId = q.categoryId;
+            }
+        }
+    }
     if (q.requiresPrescription !== undefined) where.requiresPrescription = q.requiresPrescription === 'true';
     if (q.q) {
         where.OR = [

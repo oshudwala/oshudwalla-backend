@@ -28,3 +28,14 @@ export const updateWithAudit = (id: string, before: any, data: any, actor: Actor
         });
         return updated;
     });
+
+export const deleteWithAudit = (id: string, before: any, actor: Actor) =>
+    prisma.$transaction(async (tx) => {
+        await tx.category.updateMany({ where: { parentId: id }, data: { parentId: null } });
+        await tx.product.deleteMany({ where: { categoryId: id } });
+        const deleted = await tx.category.delete({ where: { id } });
+        await tx.auditLog.create({
+            data: { actorId: actor.id, actorRole: actor.role, action: 'CATEGORY_DELETED', entityType: 'Category', entityId: id, before: before as any },
+        });
+        return deleted;
+    });

@@ -1,5 +1,6 @@
 import { RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
+import { prisma } from '../../config/prisma';
 import * as repo from './category.repository';
 
 type Actor = { id: string; role: RoleName };
@@ -8,6 +9,22 @@ const toSlug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
 export const listCategories = async (parentId?: string) => {
     return await repo.listActive(parentId === 'null' ? null : parentId);
+};
+
+export const getCategoryItems = async () => {
+    const setting = await prisma.platformSetting.findUnique({
+        where: { key: 'homepage_category_items' }
+    });
+    return setting?.value || {};
+};
+
+export const saveCategoryItems = async (value: any, actor: Actor) => {
+    const setting = await prisma.platformSetting.upsert({
+        where: { key: 'homepage_category_items' },
+        update: { value, updatedBy: actor.id },
+        create: { key: 'homepage_category_items', value, updatedBy: actor.id }
+    });
+    return setting.value;
 };
 
 export const createCategory = async (body: any, actor: Actor) => {
@@ -35,7 +52,8 @@ export const createCategory = async (body: any, actor: Actor) => {
 };
 
 export const updateCategory = async (id: string, body: any, actor: Actor) => {
-    const existing = await repo.findById(id);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    const existing = isUuid ? await repo.findById(id) : await prisma.category.findUnique({ where: { slug: id } });
     if (!existing) throw new ApiError(404, 'Category not found');
 
     const data: any = {};
@@ -45,5 +63,12 @@ export const updateCategory = async (id: string, body: any, actor: Actor) => {
     if (body.sortOrder !== undefined) data.sortOrder = body.sortOrder;
     if (body.isActive !== undefined) data.isActive = body.isActive;
 
-    return await repo.updateWithAudit(id, existing, data, actor);
+    return await repo.updateWithAudit(existing.id, existing, data, actor);
+};
+
+export const deleteCategory = async (id: string, actor: Actor) => {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    const existing = isUuid ? await repo.findById(id) : await prisma.category.findUnique({ where: { slug: id } });
+    if (!existing) return null;
+    return await repo.deleteWithAudit(existing.id, existing, actor);
 };
