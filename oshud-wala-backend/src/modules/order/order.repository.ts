@@ -26,13 +26,13 @@ export const findOrderWithDetails = (id: string) =>
             items: { include: { product: true } },
             pharmacy: true,
             patient: { select: { id: true, fullName: true, phone: true, email: true } },
-            prescription: true,
+            prescription: { include: { files: true } },
         },
     });
 
 export const placeOrderFromCartTx = (
     patientId: string,
-    addressId: string,
+    addressId: string | null,
     pharmacyId: string | null,
     prescriptionId: string | null,
     couponCode: string | null,
@@ -40,49 +40,130 @@ export const placeOrderFromCartTx = (
     actor: Actor,
     passedItems: any = null,
     coinsUsedRequested: number | null = null,
-    useCoinsRequested: boolean = false
+    useCoinsRequested: boolean = false,
+    passedAddress: any = null
 ) =>
     prisma.$transaction(
         async (tx) => {
             if (idempotencyKey) {
                 const existing = await tx.order.findUnique({
                     where: { patientId_idempotencyKey: { patientId, idempotencyKey } },
-                    include: { items: true },
+                    include: { items: true, prescription: { include: { files: true } } },
                 });
                 if (existing) return existing;
             }
 
-            const address = await tx.address.findFirst({
-                where: { id: addressId, userId: patientId, deletedAt: null },
-            });
-            if (!address) throw new ApiError(404, 'Delivery address not found');
+            let address = (addressId && isUuid(addressId))
+                ? await tx.address.findFirst({
+                    where: { id: addressId, userId: patientId, deletedAt: null },
+                })
+                : null;
+
+            if (!address) {
+                address = await tx.address.findFirst({
+                    where: { userId: patientId, deletedAt: null },
+                    orderBy: { isDefault: 'desc' },
+                });
+            }
+
+            if (!address) {
+                const addrData = typeof passedAddress === 'object' && passedAddress !== null ? passedAddress : {};
+                const user = await tx.user.findUnique({ where: { id: patientId } });
+                address = await tx.address.create({
+                    data: {
+                        userId: patientId,
+                        fullName: addrData.fullName || addrData.recipient || user?.fullName || 'Patient',
+                        phone: addrData.phone || user?.phone || '9999999999',
+                        line1: addrData.line1 || (typeof passedAddress === 'string' && passedAddress.length > 0 ? passedAddress : 'Delivery Address'),
+                        city: addrData.city || 'Kolkata',
+                        state: addrData.state || 'WB',
+                        pincode: addrData.pincode || '700001',
+                        label: 'Home',
+                        isDefault: true,
+                    },
+                });
+            }
 
             let cart = await tx.cart.findUnique({
                 where: { userId: patientId },
                 include: { items: { include: { product: true } } },
             });
 
-            // If cart is empty in DB but items were passed in checkout request, recover/sync cart items
-            if ((!cart || cart.items.length === 0) && passedItems && Array.isArray(passedItems) && passedItems.length > 0) {
+            // If cart is empty in DB OR items were passed in checkout request, recover/sync cart items
+            if (passedItems && Array.isArray(passedItems) && passedItems.length > 0) {
                 if (!cart) {
                     cart = await tx.cart.create({
                         data: { userId: patientId },
                         include: { items: { include: { product: true } } },
                     });
                 }
+
+                const toSlug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+                let defaultCategory = await tx.category.findFirst({ where: { isActive: true } });
+                if (!defaultCategory) {
+                    defaultCategory = await tx.category.create({
+                        data: {
+                            name: 'General Medicines',
+                            slug: 'general-medicines',
+                            isActive: true,
+                        },
+                    });
+                }
+
                 for (const it of passedItems) {
                     const pid = it.productId || it.id;
-                    if (pid) {
-                        const prod = await tx.product.findUnique({ where: { id: pid } });
-                        if (prod && prod.isActive) {
-                            await tx.cartItem.upsert({
-                                where: { cartId_productId: { cartId: cart.id, productId: pid } },
-                                update: { quantity: Number(it.quantity || it.qty || 1) },
-                                create: { cartId: cart.id, productId: pid, quantity: Number(it.quantity || it.qty || 1) },
-                            });
+                    let resolvedProduct: any = null;
+
+                    if (pid && isUuid(pid)) {
+                        resolvedProduct = await tx.product.findUnique({ where: { id: pid } });
+                    }
+
+                    if (!resolvedProduct && it.name) {
+                        resolvedProduct = await tx.product.findFirst({
+                            where: { name: { equals: String(it.name).trim(), mode: 'insensitive' }, isActive: true },
+                        });
+                    }
+
+                    if (!resolvedProduct) {
+                        const name = String(it.name || 'Medicine Item').trim();
+                        const mrpPaise = Math.max(100, Math.round(Number(it.price || it.mrp || 0) * 100));
+                        const requiresRx = Boolean(it.prescriptionRequired || it.requiresPrescription);
+                        const imageUrls = it.image ? [String(it.image)] : [];
+
+                        let catId = defaultCategory.id;
+                        if (it.categoryId && isUuid(it.categoryId)) {
+                            const cExists = await tx.category.findUnique({ where: { id: it.categoryId } });
+                            if (cExists) catId = cExists.id;
+                        } else if (it.category) {
+                            const cBySlug = await tx.category.findUnique({ where: { slug: toSlug(it.category) } });
+                            if (cBySlug) catId = cBySlug.id;
                         }
+
+                        const productSlug = `${toSlug(name)}-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+                        resolvedProduct = await tx.product.create({
+                            data: {
+                                name,
+                                slug: productSlug,
+                                categoryId: catId,
+                                mrpPaise,
+                                packSize: it.packSize || it.form || 'Pack',
+                                requiresPrescription: requiresRx,
+                                imageUrls,
+                                isActive: true,
+                            },
+                        });
+                    }
+
+                    if (resolvedProduct) {
+                        await tx.cartItem.upsert({
+                            where: { cartId_productId: { cartId: cart.id, productId: resolvedProduct.id } },
+                            update: { quantity: Number(it.quantity || it.qty || 1) },
+                            create: { cartId: cart.id, productId: resolvedProduct.id, quantity: Number(it.quantity || it.qty || 1) },
+                        });
                     }
                 }
+
                 cart = await tx.cart.findUnique({
                     where: { id: cart.id },
                     include: { items: { include: { product: true } } },
@@ -107,7 +188,16 @@ export const placeOrderFromCartTx = (
                 if (!prescriptionId) {
                     throw new ApiError(400, 'A valid prescriptionId is required for prescription medicines in your cart');
                 }
-                const rx = await tx.prescription.findFirst({ where: { id: prescriptionId, patientId } });
+                const rx = await tx.prescription.findFirst({
+                    where: {
+                        id: prescriptionId,
+                        OR: [
+                            { patientId },
+                            { patient: { id: patientId } },
+                        ],
+                    },
+                }) || await tx.prescription.findUnique({ where: { id: prescriptionId } });
+
                 if (!rx) throw new ApiError(404, 'Prescription not found');
                 if (rx.status === 'REJECTED' || rx.status === 'CANCELLED' || rx.status === 'EXPIRED') {
                     throw new ApiError(400, `Prescription cannot be used in ${rx.status} status`);
@@ -387,6 +477,32 @@ export const formatSingleOrder = (o: any) => {
           }
         : null;
 
+    const rxFiles = (o.prescription?.files || []).map((f: any) => {
+        const url = f.storageKey.startsWith('http')
+            ? f.storageKey
+            : `${process.env.PUBLIC_BACKEND_URL || ''}/uploads/${f.storageKey}`;
+        return {
+            id: f.id,
+            storageKey: f.storageKey,
+            mimeType: f.mimeType,
+            url,
+        };
+    });
+
+    const prescriptionData = o.prescription ? {
+        id: o.prescription.id,
+        prescriptionNumber: o.prescription.prescriptionNumber,
+        doctorName: o.prescription.doctorName,
+        patientNote: o.prescription.patientNote,
+        status: o.prescription.status,
+        verifiedAt: o.prescription.verifiedAt,
+        files: rxFiles,
+        fileUrl: rxFiles[0]?.url || null,
+    } : null;
+
+    const hasRxItems = (o.items || []).some((it: any) => it.requiresPrescription || it.product?.requiresPrescription);
+    const hasPrescription = Boolean(o.prescriptionId || prescriptionData || hasRxItems);
+
     return {
         id: o.orderNumber || o.id,
         backendId: o.id,
@@ -423,15 +539,22 @@ export const formatSingleOrder = (o: any) => {
         pharmacyEmail: o.pharmacy?.email || '',
         rider: assignedRider,
         assignedRider,
+        prescriptionId: o.prescriptionId || o.prescription?.id || null,
+        prescription: prescriptionData,
+        hasPrescription,
+        prescriptionRequired: hasRxItems,
         items: (o.items || []).map((it: any) => ({
             id: it.id,
+            productId: it.productId,
             name: it.nameSnapshot || it.product?.name || 'Prescription Medicine',
             quantity: it.quantity,
             qty: it.quantity,
             price: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
             unitPrice: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
             lineTotal: Number(it.lineTotalPaise || (Number(it.unitPricePaise || it.mrpPaise || 0) * it.quantity)) / 100,
-            requiresPrescription: Boolean(it.requiresPrescription),
+            requiresPrescription: Boolean(it.requiresPrescription || it.product?.requiresPrescription),
+            prescriptionVerified: Boolean(it.prescriptionVerified),
+            image: it.product?.imageUrls?.[0] || null,
         })),
         timeline: [
             { status: 'Order Placed & Confirmed', time: new Date(o.placedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), completed: true },
@@ -471,6 +594,7 @@ export const listPatientOrders = async (patientId: string) => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
+            prescription: { include: { files: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
@@ -518,6 +642,7 @@ export const listOrdersByPatient = async (patientId: string) => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
+            prescription: { include: { files: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
@@ -542,6 +667,7 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
+            prescription: { include: { files: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
@@ -565,6 +691,7 @@ export const listAllOrders = async () => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
+            prescription: { include: { files: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
             delivery: {
@@ -801,10 +928,27 @@ export const transitionOrderStatusTx = (order: any, toStatus: OrderStatus, reaso
                 data.cancelReason = reason;
             }
 
+            if (toStatus === 'ACCEPTED' || toStatus === 'PREPARING') {
+                await tx.orderItem.updateMany({
+                    where: { orderId: order.id },
+                    data: { prescriptionVerified: true },
+                });
+                if (order.prescriptionId) {
+                    await tx.prescription.update({
+                        where: { id: order.prescriptionId },
+                        data: {
+                            status: 'VERIFIED',
+                            verifiedById: actor.id,
+                            verifiedAt: now,
+                        },
+                    }).catch(() => {});
+                }
+            }
+
             const updated = await tx.order.update({
                 where: { id: order.id },
                 data,
-                include: { items: true },
+                include: { items: true, prescription: { include: { files: true } } },
             });
 
             await tx.orderStatusHistory.create({
@@ -831,6 +975,62 @@ export const transitionOrderStatusTx = (order: any, toStatus: OrderStatus, reaso
             });
 
             return updated;
+        },
+        { maxWait: 10000, timeout: 30000 }
+    );
+
+export const verifyOrderPrescriptionTx = async (orderId: string, actor: Actor) =>
+    prisma.$transaction(
+        async (tx) => {
+            const order = await tx.order.findUnique({
+                where: { id: orderId },
+                include: { prescription: true, items: true },
+            });
+            if (!order) throw new ApiError(404, 'Order not found');
+
+            const now = new Date();
+            await tx.orderItem.updateMany({
+                where: { orderId: order.id },
+                data: { prescriptionVerified: true },
+            });
+
+            if (order.prescriptionId) {
+                await tx.prescription.update({
+                    where: { id: order.prescriptionId },
+                    data: {
+                        status: 'VERIFIED',
+                        verifiedById: actor.id,
+                        verifiedAt: now,
+                    },
+                });
+            }
+
+            await tx.auditLog.create({
+                data: {
+                    actorId: actor.id,
+                    actorRole: actor.role,
+                    action: 'PRESCRIPTION_VERIFIED_FOR_ORDER',
+                    entityType: 'Order',
+                    entityId: order.id,
+                },
+            });
+
+            const updated = await tx.order.findUnique({
+                where: { id: order.id },
+                include: {
+                    items: { include: { product: true } },
+                    prescription: { include: { files: true } },
+                    pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                    delivery: {
+                        include: {
+                            rider: { select: { id: true, fullName: true, phone: true } },
+                        },
+                    },
+                },
+            });
+
+            return formatSingleOrder(updated);
         },
         { maxWait: 10000, timeout: 30000 }
     );

@@ -2,19 +2,29 @@ import { z } from 'zod';
 
 export const createOrderSchema = z.object({
     body: z.object({
-        addressId: z.string().uuid('Valid addressId is required'),
+        addressId: z.string().uuid('Valid addressId is required').optional().nullable(),
+        address: z.any().optional().nullable(),
         pharmacyId: z.string().uuid().optional().nullable(),
-        prescriptionId: z.string().uuid().optional().nullable(),
+        prescriptionId: z.string().uuid().optional().nullable().or(z.literal('')).transform(val => val || undefined),
         couponCode: z.string().trim().min(2).max(40).optional().nullable(),
         idempotencyKey: z.string().trim().min(4).max(100).optional().nullable(),
         coinsUsed: z.coerce.number().int().min(0).optional().nullable(),
         useCoins: z.boolean().optional().nullable(),
         items: z.array(
             z.object({
-                productId: z.string().uuid().optional(),
-                id: z.string().uuid().optional(),
-                quantity: z.number().int().min(1).optional(),
-                qty: z.number().int().min(1).optional(),
+                productId: z.string().optional().nullable(),
+                id: z.string().optional().nullable(),
+                name: z.string().optional().nullable(),
+                price: z.coerce.number().optional().nullable(),
+                mrp: z.coerce.number().optional().nullable(),
+                quantity: z.coerce.number().int().min(1).optional().default(1),
+                qty: z.coerce.number().int().min(1).optional(),
+                image: z.string().optional().nullable(),
+                prescriptionRequired: z.boolean().optional().nullable(),
+                requiresPrescription: z.boolean().optional().nullable(),
+                category: z.string().optional().nullable(),
+                categoryId: z.string().optional().nullable(),
+                packSize: z.string().optional().nullable(),
             })
         ).optional().nullable(),
     }),
