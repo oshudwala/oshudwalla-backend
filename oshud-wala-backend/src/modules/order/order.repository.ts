@@ -415,7 +415,8 @@ export const formatSingleOrder = (o: any) => {
     const discountValue =
         addr.discountValue || (discount > 0 && subtotal > 0 ? Math.round((discount / subtotal) * 100) : 0);
     const grossBill = total;
-    const netEarning = Math.max(0, grossBill - platformFee - deliveryFee);
+    // Net earning: gross bill minus platform fee, packaging fee & delivery charge
+    const netEarning = Math.max(0, grossBill - platformFee - packagingFee - deliveryFee);
 
     const riderUser = o.delivery?.rider;
     const assignedRider = riderUser
@@ -892,4 +893,3 @@ export const transitionOrderStatusTx = (
         },
         { maxWait: 10000, timeout: 30000 }
     );
-    

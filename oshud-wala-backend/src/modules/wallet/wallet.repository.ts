@@ -74,8 +74,9 @@ export const getOrCreateUserWallet = async (userId: string, role: RoleName) => {
             for (const o of deliveredOrders) {
                 const gross = Number(o.totalPaise || 0);
                 const platformFee = calcPlatformFeePaise(Number(o.subtotalPaise || 0));
+                const packagingFee = 600; // ₹6 fixed
                 const deliveryFee = Number(o.deliveryFeePaise || 0);
-                const net = Math.max(0, gross - platformFee - deliveryFee);
+                const net = Math.max(0, gross - platformFee - packagingFee - deliveryFee);
                 totalNetPaise += BigInt(net);
             }
 
