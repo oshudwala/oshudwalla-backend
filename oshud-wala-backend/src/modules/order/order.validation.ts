@@ -10,6 +10,14 @@ export const createOrderSchema = z.object({
         idempotencyKey: z.string().trim().min(4).max(100).optional().nullable(),
         coinsUsed: z.coerce.number().int().min(0).optional().nullable(),
         useCoins: z.boolean().optional().nullable(),
+        packagingFee: z.coerce.number().optional().nullable(),
+        packagingFeePaise: z.coerce.number().int().optional().nullable(),
+        platformFee: z.coerce.number().optional().nullable(),
+        platformFeePaise: z.coerce.number().int().optional().nullable(),
+        deliveryFee: z.coerce.number().optional().nullable(),
+        deliveryFeePaise: z.coerce.number().int().optional().nullable(),
+        total: z.coerce.number().optional().nullable(),
+        totalPaise: z.coerce.number().int().optional().nullable(),
         items: z.array(
             z.object({
                 productId: z.string().optional().nullable(),

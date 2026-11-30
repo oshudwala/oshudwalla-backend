@@ -10,7 +10,7 @@ export const getCart = asyncHandler(async (req: AuthRequest, res: Response) => {
 });
 
 export const addCartItem = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const data = await service.addItem(req.user!.userId, req.body.productId, req.body.quantity ?? 1);
+    const data = await service.addItem(req.user!.userId, req.body.productId, req.body.quantity ?? 1, req.body);
     res.status(200).json(new ApiResponse(200, data, 'Item added to cart'));
 });
 

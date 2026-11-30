@@ -54,8 +54,8 @@ export const generateInvoicePdf = (order: any, res: Response) => {
         .text('SL', 50, tableHeaderY + 6)
         .text('MEDICINE ITEM / FORMULATION', 80, tableHeaderY + 6)
         .text('QTY', 340, tableHeaderY + 6, { width: 40, align: 'center' })
-        .text('UNIT MRP (₹)', 390, tableHeaderY + 6, { width: 70, align: 'right' })
-        .text('TOTAL (₹)', 470, tableHeaderY + 6, { width: 75, align: 'right' });
+        .text('UNIT MRP (Rs.)', 390, tableHeaderY + 6, { width: 70, align: 'right' })
+        .text('TOTAL (Rs.)', 470, tableHeaderY + 6, { width: 75, align: 'right' });
 
     let currentY = tableHeaderY + 26;
     const items = order.items || [];
@@ -64,22 +64,37 @@ export const generateInvoicePdf = (order: any, res: Response) => {
         doc.fillColor('#6b7280').fontSize(9).font('Helvetica')
             .text('Prescription Medicines Package', 80, currentY)
             .text('1', 340, currentY, { width: 40, align: 'center' })
-            .text(`₹${(order.subtotalPaise / 100).toFixed(2)}`, 390, currentY, { width: 70, align: 'right' })
-            .text(`₹${(order.subtotalPaise / 100).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+            .text(`Rs. ${(order.subtotalPaise / 100).toFixed(2)}`, 390, currentY, { width: 70, align: 'right' })
+            .text(`Rs. ${(order.subtotalPaise / 100).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
         currentY += 20;
     } else {
         items.forEach((it: any, idx: number) => {
-            const name = it.nameSnapshot || it.product?.name || `Item #${idx + 1}`;
-            const qty = it.quantity || 1;
-            const unitPrice = it.unitPricePaise ? (it.unitPricePaise / 100).toFixed(2) : (it.mrpPaise ? (it.mrpPaise / 100).toFixed(2) : '0.00');
-            const lineTotal = it.lineTotalPaise ? (it.lineTotalPaise / 100).toFixed(2) : (Number(unitPrice) * qty).toFixed(2);
+            const name = it.nameSnapshot || it.name || it.product?.name || `Item #${idx + 1}`;
+            const qty = Number(it.quantity || it.qty || 1);
+            const unitPrice =
+                it.price !== undefined && it.price !== null && Number(it.price) > 0
+                    ? Number(it.price).toFixed(2)
+                    : it.unitPrice !== undefined && it.unitPrice !== null && Number(it.unitPrice) > 0
+                    ? Number(it.unitPrice).toFixed(2)
+                    : it.unitPricePaise
+                    ? (Number(it.unitPricePaise) / 100).toFixed(2)
+                    : it.mrpPaise
+                    ? (Number(it.mrpPaise) / 100).toFixed(2)
+                    : '0.00';
+
+            const lineTotal =
+                it.lineTotal !== undefined && it.lineTotal !== null && Number(it.lineTotal) > 0
+                    ? Number(it.lineTotal).toFixed(2)
+                    : it.lineTotalPaise
+                    ? (Number(it.lineTotalPaise) / 100).toFixed(2)
+                    : (Number(unitPrice) * qty).toFixed(2);
 
             doc.fillColor('#4b5563').fontSize(9).font('Helvetica').text(String(idx + 1), 50, currentY);
             doc.fillColor('#111827').font('Helvetica-Bold').text(name, 80, currentY, { width: 250 });
             doc.fillColor('#4b5563').font('Helvetica')
                 .text(String(qty), 340, currentY, { width: 40, align: 'center' })
-                .text(`₹${unitPrice}`, 390, currentY, { width: 70, align: 'right' })
-                .text(`₹${lineTotal}`, 470, currentY, { width: 75, align: 'right' });
+                .text(`Rs. ${unitPrice}`, 390, currentY, { width: 70, align: 'right' })
+                .text(`Rs. ${lineTotal}`, 470, currentY, { width: 75, align: 'right' });
 
             currentY += 18;
             if (currentY > 700) {
@@ -96,20 +111,20 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     const summaryX = 330;
     const subtotalRs = (order.subtotalPaise / 100).toFixed(2);
     const discountRs = (order.couponDiscountPaise / 100).toFixed(2);
-    const deliveryRs = order.deliveryFeePaise === 0 ? 'FREE' : `₹${(order.deliveryFeePaise / 100).toFixed(2)}`;
+    const deliveryRs = order.deliveryFeePaise === 0 ? 'FREE' : `Rs. ${(order.deliveryFeePaise / 100).toFixed(2)}`;
     const packagingNum = Number(order.packageFee ?? order.packagingFee ?? 6);
-    const packagingRs = `₹${packagingNum.toFixed(2)}`;
+    const packagingRs = `Rs. ${packagingNum.toFixed(2)}`;
     const totalRs = (order.totalPaise / 100).toFixed(2);
 
     doc.fillColor('#374151').fontSize(9).font('Helvetica')
         .text('Medicines Subtotal:', summaryX, currentY)
-        .text(`₹${subtotalRs}`, 470, currentY, { width: 75, align: 'right' });
+        .text(`Rs. ${subtotalRs}`, 470, currentY, { width: 75, align: 'right' });
     currentY += 15;
 
     if (order.couponDiscountPaise > 0) {
         doc.fillColor('#059669').font('Helvetica-Bold')
             .text('Discount Applied:', summaryX, currentY)
-            .text(`-₹${discountRs}`, 470, currentY, { width: 75, align: 'right' });
+            .text(`-Rs. ${discountRs}`, 470, currentY, { width: 75, align: 'right' });
         currentY += 15;
     }
 
@@ -130,7 +145,7 @@ export const generateInvoicePdf = (order: any, res: Response) => {
 
     doc.fillColor('#374151').font('Helvetica')
         .text('Platform Fee:', summaryX, currentY)
-        .text(`₹${platformFeeRs.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+        .text(`Rs. ${platformFeeRs.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
     currentY += 15;
 
     doc.fillColor('#374151').font('Helvetica')
@@ -141,7 +156,7 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     doc.rect(summaryX - 10, currentY - 4, 235, 24).fill('#064e3b');
     doc.fillColor('#ffffff').fontSize(11).font('Helvetica-Bold')
         .text('NET AMOUNT PAYABLE:', summaryX, currentY + 3)
-        .text(`₹${totalRs}`, 450, currentY + 3, { width: 95, align: 'right' });
+        .text(`Rs. ${totalRs}`, 450, currentY + 3, { width: 95, align: 'right' });
 
     currentY += 40;
 
@@ -150,7 +165,7 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     doc.fillColor('#065f46').fontSize(8).font('Helvetica-Bold')
         .text('DELIVERY CHARGE POLICY:', 50, currentY + 6);
     doc.fillColor('#475569').fontSize(8).font('Helvetica')
-        .text('Orders with subtotal under ₹499 carry a nominal delivery charge of ₹30. Orders of ₹499 and above receive FREE doorstep delivery.', 50, currentY + 17);
+        .text('Orders with subtotal under Rs. 499 carry a nominal delivery charge of Rs. 30. Orders of Rs. 499 and above receive FREE doorstep delivery.', 50, currentY + 17);
 
     // --- Footer Notice ---
     doc.fillColor('#9ca3af').fontSize(8).font('Helvetica')

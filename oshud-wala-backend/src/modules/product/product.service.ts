@@ -7,6 +7,38 @@ type Actor = { id: string; role: RoleName };
 
 const toSlug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
+export const formatProduct = (p: any) => {
+    let sellingPricePaise = p.mrpPaise;
+    let mrpPaise = p.mrpPaise;
+    let discount = '0%';
+    let brand = p.manufacturer || 'Oshud Wala Assured';
+
+    if (p.description) {
+        try {
+            const meta = JSON.parse(p.description);
+            if (meta && typeof meta === 'object') {
+                if (meta.sellingPricePaise !== undefined) sellingPricePaise = Number(meta.sellingPricePaise);
+                else if (meta.sellingPrice !== undefined) sellingPricePaise = Math.round(Number(meta.sellingPrice) * 100);
+                if (meta.mrpPaise !== undefined) mrpPaise = Number(meta.mrpPaise);
+                else if (meta.mrp !== undefined) mrpPaise = Math.round(Number(meta.mrp) * 100);
+                if (meta.brand) brand = meta.brand;
+                if (meta.discount) discount = String(meta.discount);
+            }
+        } catch {}
+    }
+
+    return {
+        ...p,
+        mrpPaise,
+        sellingPricePaise,
+        mrp: mrpPaise / 100,
+        price: sellingPricePaise / 100,
+        sellingPrice: sellingPricePaise / 100,
+        brand,
+        discount,
+    };
+};
+
 export const listProducts = async (q: any) => {
     const where: Prisma.ProductWhereInput = { isActive: true };
     if (q.categoryId) {
@@ -31,13 +63,13 @@ export const listProducts = async (q: any) => {
         ];
     }
     const { items, total } = await repo.list(where, q.page, q.limit);
-    return { items, page: q.page, limit: q.limit, total, totalPages: Math.ceil(total / q.limit) };
+    return { items: items.map(formatProduct), page: q.page, limit: q.limit, total, totalPages: Math.ceil(total / q.limit) };
 };
 
 export const getProduct = async (id: string) => {
     const prod = await repo.findById(id);
     if (!prod || !prod.isActive) throw new ApiError(404, 'Product not found');
-    return prod;
+    return formatProduct(prod);
 };
 
 export const createProduct = async (body: any, actor: Actor) => {

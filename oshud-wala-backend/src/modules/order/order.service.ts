@@ -1,10 +1,7 @@
 import { OrderStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as orderRepo from './order.repository';
-import {
-    enqueueNotification,
-    notifyPharmacyAndAdmins,
-} from '../notification/notification.queue';
+import { enqueueNotification } from '../notification/notification.queue';
 import { prisma } from '../../config/prisma';
 
 type Actor = { id: string; role: RoleName };
@@ -20,38 +17,75 @@ const ALLOWED_TRANSITIONS: Record<string, OrderStatus[]> = {
     SHIPPED: ['DELIVERED', 'DELIVERY_FAILED'],
 };
 
-export const placeOrder = async (patientId: string, body: any, actor: Actor) => {
+const notifyPharmacyAndAdmins = async (
+    pharmacyId: string,
+    payload: { title: string; body: string; data?: any }
+) => {
+    try {
+        const staff = await prisma.pharmacyStaff.findMany({
+            where: { pharmacyId, isActive: true },
+            select: { userId: true },
+        });
+        const admins = await prisma.user.findMany({
+            where: { status: 'ACTIVE', role: { name: 'SUPER_ADMIN' } },
+            select: { id: true },
+        });
+        const userIds = Array.from(new Set([...staff.map((s) => s.userId), ...admins.map((a) => a.id)]));
+        await Promise.allSettled(
+            userIds.map((uid) =>
+                enqueueNotification({
+                    userId: uid,
+                    title: payload.title,
+                    body: payload.body,
+                    data: payload.data,
+                })
+            )
+        );
+    } catch {}
+};
+
+export const placeOrder = async (first: any, second: any, third?: any) => {
+    let patientId: string;
+    let body: any;
+    let actor: Actor;
+
+    if (third !== undefined) {
+        patientId = first;
+        body = second;
+        actor = third;
+    } else {
+        body = first;
+        actor = second;
+        patientId = actor.id;
+    }
+
     const order = await orderRepo.placeOrderFromCartTx(
         patientId,
-        body.addressId,
+        body.addressId ?? null,
         body.pharmacyId ?? null,
         body.prescriptionId ?? null,
-        body.couponCode ?? null,
-        body.idempotencyKey ?? null,
+        body.couponCode ? String(body.couponCode).trim().toUpperCase() : null,
+        body.idempotencyKey ? String(body.idempotencyKey).trim() : null,
         actor,
         body.items ?? null,
-        body.coinsUsed ?? null,
-        Boolean(body.useCoins)
+        body.coinsUsed !== undefined && body.coinsUsed !== null ? Number(body.coinsUsed) : null,
+        Boolean(body.useCoins),
+        body,
+        body.address ?? null
     );
 
     // Non-blocking notifications: Patient + Pharmacy Staff + Super Admin
     void enqueueNotification({
         userId: order.patientId,
-        category: 'ORDER',
-        eventType: 'ORDER_PLACED',
         title: `Order #${order.orderNumber} Placed`,
         body: 'Your medicine order has been sent to the pharmacy for review.',
         data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
-        priority: 'HIGH',
     });
 
     void notifyPharmacyAndAdmins(order.pharmacyId, {
-        category: 'ORDER',
-        eventType: 'ORDER_PLACED',
         title: `New Order #${order.orderNumber}`,
         body: `A new medicine order (₹${(Number(order.totalPaise || 0) / 100).toFixed(2)}) is awaiting review.`,
         data: { orderId: order.id, orderNumber: order.orderNumber, link: '/pharmacy/orders' },
-        priority: 'HIGH',
     });
 
     return order;
@@ -63,22 +97,16 @@ export const createWalkInOrder = async (body: any, actor: Actor) => {
     // Notify Patient
     void enqueueNotification({
         userId: order.patientId,
-        category: 'ORDER',
-        eventType: 'ORDER_PREPARING',
         title: `Order #${order.orderNumber} Approved & Preparing`,
         body: 'Your prescription has been verified and the pharmacy is preparing your medicines.',
         data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
-        priority: 'HIGH',
     });
 
     // Notify Pharmacy Staff & Super Admin
     void notifyPharmacyAndAdmins(order.pharmacyId, {
-        category: 'ORDER',
-        eventType: 'ORDER_PREPARING',
         title: `Order #${order.orderNumber} - Preparing`,
         body: 'Prescription approved. Please pack medicines and mark Packed when ready for rider pickup.',
         data: { orderId: order.id, orderNumber: order.orderNumber, link: '/pharmacy/orders' },
-        priority: 'HIGH',
     });
 
     return order;
@@ -88,7 +116,20 @@ export const getMyOrders = async (patientId: string) => {
     return orderRepo.listPatientOrders(patientId);
 };
 
-export const getPharmacyOrders = async (actor: Actor, requestedPharmacyId?: string) => {
+export const getPharmacyOrders = async (first?: any, second?: any) => {
+    let actor: Actor | undefined;
+    let requestedPharmacyId: string | undefined;
+
+    if (typeof first === 'string') {
+        requestedPharmacyId = first;
+        actor = second;
+    } else if (first && typeof first === 'object' && first.role) {
+        actor = first;
+        requestedPharmacyId = second;
+    }
+
+    if (!actor) return [];
+
     if (actor.role === 'SUPER_ADMIN') {
         if (requestedPharmacyId) {
             return orderRepo.listPharmacyOrders(requestedPharmacyId);
@@ -164,23 +205,17 @@ export const updateOrderStatus = async (
     if (toStatus === 'ACCEPTED' || toStatus === 'PREPARING') {
         void enqueueNotification({
             userId: order.patientId,
-            category: 'ORDER',
-            eventType: 'ORDER_PREPARING',
             title: `Order #${order.orderNumber} Approved & Preparing`,
             body: 'The pharmacy has approved your order and is preparing your medicines.',
             data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
-            priority: 'HIGH',
         });
     } else if (toStatus === 'READY_FOR_PICKUP') {
         // 1. Notify Patient
         void enqueueNotification({
             userId: order.patientId,
-            category: 'ORDER',
-            eventType: 'ORDER_PACKED',
             title: `Order #${order.orderNumber} Packed & Ready`,
             body: 'Your medicines are packed and ready for rider pickup.',
             data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
-            priority: 'HIGH',
         });
 
         // 2. Notify Super Admins to assign a rider
@@ -194,12 +229,9 @@ export const updateOrderStatus = async (
                     admins.map((a) =>
                         enqueueNotification({
                             userId: a.id,
-                            category: 'ORDER',
-                            eventType: 'ORDER_READY_FOR_PICKUP',
                             title: `Order #${order.orderNumber} Packed - Assign Rider`,
                             body: 'Pharmacy has packed the order. Please assign a delivery rider now.',
                             data: { orderId: order.id, orderNumber: order.orderNumber, link: '/admin/orders' },
-                            priority: 'HIGH',
                         })
                     )
                 );
@@ -208,12 +240,9 @@ export const updateOrderStatus = async (
     } else if (toStatus === 'REJECTED') {
         void enqueueNotification({
             userId: order.patientId,
-            category: 'ORDER',
-            eventType: 'ORDER_REJECTED',
             title: `Order #${order.orderNumber} Rejected`,
             body: reason || 'Your order could not be fulfilled by the pharmacy.',
             data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
-            priority: 'HIGH',
         });
     }
 
@@ -241,8 +270,6 @@ export const cancelOrder = async (
 
     void enqueueNotification({
         userId: order.patientId,
-        category: 'ORDER',
-        eventType: 'ORDER_CANCELLED',
         title: `Order #${order.orderNumber} Cancelled`,
         body: cancelReason || 'Your order has been cancelled.',
         data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
@@ -273,5 +300,65 @@ export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
         }
     }
 
-    return order;
+    const subtotal = Number(order.subtotalPaise || 0) / 100;
+    const addr = (order.deliveryAddress as any) || {};
+
+    let packagingFee = 6;
+    if ((order as any).packagingFeePaise !== undefined && (order as any).packagingFeePaise !== null) {
+        packagingFee = Number((order as any).packagingFeePaise) / 100;
+    } else if (addr.packagingFee !== undefined && addr.packagingFee !== null) {
+        packagingFee = Number(addr.packagingFee);
+    } else if (addr.packagingFeePaise !== undefined && addr.packagingFeePaise !== null) {
+        packagingFee = Number(addr.packagingFeePaise) / 100;
+    } else if (subtotal <= 0) {
+        packagingFee = 0;
+    }
+
+    let platformFee =
+        subtotal <= 0 ? 0 :
+        subtotal < 999 ? 9 :
+        subtotal < 1999 ? 12 :
+        subtotal < 2999 ? 15 :
+        subtotal < 3999 ? 20 :
+        subtotal < 5000 ? 25 : 30;
+
+    if ((order as any).platformFeePaise !== undefined && (order as any).platformFeePaise !== null) {
+        platformFee = Number((order as any).platformFeePaise) / 100;
+    } else if (addr.platformFee !== undefined && addr.platformFee !== null) {
+        platformFee = Number(addr.platformFee);
+    } else if (addr.platformFeePaise !== undefined && addr.platformFeePaise !== null) {
+        platformFee = Number(addr.platformFeePaise) / 100;
+    }
+
+    const deliveryFee = Number(order.deliveryFeePaise || 0) / 100;
+    const discount = Number(order.couponDiscountPaise || 0) / 100;
+    const coinDiscount = Number(order.coinDiscountPaise || 0) / 100;
+    const total = Math.max(0, subtotal - discount - coinDiscount + deliveryFee + packagingFee + platformFee);
+
+    return {
+        ...order,
+        packageFee: packagingFee,
+        packagingFee,
+        platformFee,
+        deliveryFee,
+        total,
+        totalPaise: Math.round(total * 100),
+    };
+};
+
+export const verifyOrderPrescription = async (orderId: string, actor: Actor) => {
+    const order = await orderRepo.findOrderById(orderId);
+    if (!order) throw new ApiError(404, 'Order not found');
+
+    if (actor.role !== 'SUPER_ADMIN') {
+        const link = await orderRepo.findActiveOwnerLink(actor.id, order.pharmacyId);
+        if (!link) {
+            const primary = await orderRepo.findPrimaryPharmacy();
+            if (!primary || primary.id !== order.pharmacyId) {
+                throw new ApiError(403, 'You can only verify orders for your own pharmacy');
+            }
+        }
+    }
+
+    return await orderRepo.verifyOrderPrescriptionTx(order.id, actor);
 };
