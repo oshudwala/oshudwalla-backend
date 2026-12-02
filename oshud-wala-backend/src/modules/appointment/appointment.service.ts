@@ -1,3 +1,4 @@
+import { prisma } from '../../config/prisma';
 import { AppointmentStatus, QueueStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './appointment.repository';
@@ -87,6 +88,45 @@ export const bookAppointment = async (body: any, actor: Actor) => {
             pharmacyDoctorId: created.pharmacyDoctorId,
         },
     });
+
+    // Notify Clinic/Pharmacy staff (owner/receptionists) & Doctor in real time
+    try {
+        const pdInfo = await prisma.pharmacyDoctor.findUnique({
+            where: { id: created.pharmacyDoctorId },
+            include: {
+                doctor: { select: { fullName: true, userId: true } },
+                pharmacy: {
+                    select: {
+                        name: true,
+                        staff: { where: { isActive: true }, select: { userId: true } },
+                    },
+                },
+            },
+        });
+        const staffUserIds = new Set<string>();
+        pdInfo?.pharmacy?.staff?.forEach((st) => {
+            if (st.userId && st.userId !== created.patientId) staffUserIds.add(st.userId);
+        });
+        if (pdInfo?.doctor?.userId && pdInfo.doctor.userId !== created.patientId) {
+            staffUserIds.add(pdInfo.doctor.userId);
+        }
+        const docName = pdInfo?.doctor?.fullName || "Doctor";
+        for (const uid of staffUserIds) {
+            await safeNotify(uid, {
+                eventType: 'NEW_APPOINTMENT_BOOKED',
+                title: `New Booking — Token #${created.tokenNumber}`,
+                body: `New patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
+                priority: 'HIGH',
+                data: {
+                    appointmentId: created.id,
+                    pharmacyDoctorId: created.pharmacyDoctorId,
+                    tokenNumber: created.tokenNumber,
+                },
+            });
+        }
+    } catch (e) {
+        console.warn("[Clinic Booking Notify Warning]:", (e as any)?.message || e);
+    }
 
     emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
     return created;
