@@ -1,12 +1,143 @@
 import crypto from 'crypto';
-import { RoleName } from '@prisma/client';
+import { OrderStatus, RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 
 type Actor = { id: string; role: RoleName };
 
+export const REFERRER_REWARD_COINS = 5000;
+export const REFERRED_REWARD_COINS = 2000;
+export const MIN_REFERRAL_ORDER_PAISE = 49900; // Order must be strictly greater than Rs 499 (> 49900 paise)
+
+const NON_QUALIFYING_ORDER_STATUSES: OrderStatus[] = [
+    'CANCELLED',
+    'REJECTED',
+    'DELIVERY_FAILED',
+    'RETURNED',
+];
+
 const isUuid = (val: any): boolean =>
     typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
+
+/**
+ * Shared atomic helper to credit referrer (5,000 coins) & referred user (2,000 coins)
+ * and transition the Referral row from PENDING -> REWARDED idempotently.
+ */
+const creditReferralRewardTx = async (
+    tx: any,
+    ref: { id: string; referrerId: string; referredUserId: string; status: string },
+    qualifyingOrderId?: string | null,
+    referrerReward: number = REFERRER_REWARD_COINS,
+    referredReward: number = REFERRED_REWARD_COINS
+) => {
+    if (!ref || ref.status !== 'PENDING') return null;
+
+    // Idempotency guard: avoid duplicate referral coin credits even under concurrency
+    const existingRewardTx = await tx.coinTransaction.findFirst({
+        where: {
+            type: 'REFERRAL_REWARD',
+            referenceType: 'REFERRAL',
+            referenceId: ref.id,
+        },
+    });
+
+    let newRefBalance = 0;
+    let newPatientBalance = 0;
+
+    if (!existingRewardTx) {
+        // 1. Credit Referrer (5,000 Oshud Coins = Rs 50)
+        const refAccount = await tx.coinAccount.upsert({
+            where: { userId: ref.referrerId },
+            create: { userId: ref.referrerId, balance: 0 },
+            update: {},
+        });
+        newRefBalance = refAccount.balance + referrerReward;
+        await tx.coinAccount.update({
+            where: { id: refAccount.id },
+            data: { balance: newRefBalance },
+        });
+        await tx.coinTransaction.create({
+            data: {
+                accountId: refAccount.id,
+                type: 'REFERRAL_REWARD',
+                amount: referrerReward,
+                balanceAfter: newRefBalance,
+                referenceType: 'REFERRAL',
+                referenceId: ref.id,
+            },
+        });
+
+        // 2. Credit Referred User (2,000 Oshud Coins = Rs 20)
+        const patientAccount = await tx.coinAccount.upsert({
+            where: { userId: ref.referredUserId },
+            create: { userId: ref.referredUserId, balance: 0 },
+            update: {},
+        });
+        newPatientBalance = patientAccount.balance + referredReward;
+        await tx.coinAccount.update({
+            where: { id: patientAccount.id },
+            data: { balance: newPatientBalance },
+        });
+        await tx.coinTransaction.create({
+            data: {
+                accountId: patientAccount.id,
+                type: 'REFERRAL_REWARD',
+                amount: referredReward,
+                balanceAfter: newPatientBalance,
+                referenceType: 'REFERRAL',
+                referenceId: ref.id,
+            },
+        });
+    }
+
+    const updated = await tx.referral.update({
+        where: { id: ref.id },
+        data: {
+            status: 'REWARDED',
+            rewardCoins: referrerReward,
+            rewardedAt: new Date(),
+            ...(qualifyingOrderId ? { qualifyingOrderId } : {}),
+        },
+    });
+
+    return {
+        referral: updated,
+        referrerCoinBalance: newRefBalance,
+        referredCoinBalance: newPatientBalance,
+    };
+};
+
+/**
+ * Reconciles any PENDING referrals involving userId where the referred user
+ * has already placed/completed a qualifying order > Rs 499.
+ */
+const reconcilePendingReferralsForUserTx = async (tx: any, userId: string) => {
+    const pendingReferrals = await tx.referral.findMany({
+        where: {
+            status: 'PENDING',
+            OR: [{ referrerId: userId }, { referredUserId: userId }],
+        },
+    });
+
+    for (const ref of pendingReferrals) {
+        const qualifyingOrder = await tx.order.findFirst({
+            where: {
+                patientId: ref.referredUserId,
+                status: { notIn: NON_QUALIFYING_ORDER_STATUSES },
+                OR: [
+                    { subtotalPaise: { gt: MIN_REFERRAL_ORDER_PAISE } },
+                    { totalPaise: { gt: MIN_REFERRAL_ORDER_PAISE } },
+                ],
+            },
+            orderBy: { placedAt: 'asc' },
+            select: { id: true },
+        });
+
+        if (qualifyingOrder) {
+            await creditReferralRewardTx(tx, ref, qualifyingOrder.id);
+        }
+    }
+};
 
 /**
  * Ensures the patient has a unique stored referralCode in the database.
@@ -47,6 +178,9 @@ export const getOrCreateReferralCode = async (tx: any, userId: string): Promise<
 export const getMyReferralAndCoins = async (userId: string) => {
     return await prisma.$transaction(async (tx) => {
         const referralCode = await getOrCreateReferralCode(tx, userId);
+
+        // Automatically detect & credit any qualifying orders (> Rs 499) for pending referrals
+        await reconcilePendingReferralsForUserTx(tx, userId);
 
         const coinAccount = await tx.coinAccount.upsert({
             where: { userId },
@@ -92,7 +226,7 @@ export const getMyReferralAndCoins = async (userId: string) => {
             appliedReferral,
             entries: coinAccount.entries,
         };
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 };
 
 export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
@@ -125,12 +259,19 @@ export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
             throw new ApiError(409, 'A referral code has already been applied for this account');
         }
 
-        // Only new users who have not placed a completed/active order can apply
-        const orderCount = await tx.order.count({
-            where: { patientId: referredUserId, status: { not: 'CANCELLED' } },
+        // Only new users who have not placed a qualifying > Rs 499 order can apply
+        const qualifyingOrderCount = await tx.order.count({
+            where: {
+                patientId: referredUserId,
+                status: { notIn: NON_QUALIFYING_ORDER_STATUSES },
+                OR: [
+                    { subtotalPaise: { gt: MIN_REFERRAL_ORDER_PAISE } },
+                    { totalPaise: { gt: MIN_REFERRAL_ORDER_PAISE } },
+                ],
+            },
         });
-        if (orderCount > 0) {
-            throw new ApiError(400, 'Referral codes can only be applied before placing your first order');
+        if (qualifyingOrderCount > 0) {
+            throw new ApiError(400, 'Referral codes can only be applied before placing your first qualifying order');
         }
 
         return await tx.referral.create({
@@ -143,9 +284,9 @@ export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
                 referrer: { select: { id: true, fullName: true, referralCode: true } },
             },
         });
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
-export const rewardReferralTx = (referralId: string, rewardCoins: number = 5000, actor: Actor) =>
+export const rewardReferralTx = (referralId: string, rewardCoins: number = REFERRER_REWARD_COINS, actor: Actor) =>
     prisma.$transaction(
         async (tx) => {
             const ref = await tx.referral.findUnique({
@@ -156,57 +297,11 @@ export const rewardReferralTx = (referralId: string, rewardCoins: number = 5000,
             if (ref.status === 'REWARDED') throw new ApiError(400, 'Referral is already rewarded');
             if (ref.status === 'VOID') throw new ApiError(400, 'Referral is void');
 
-            const referrerReward = rewardCoins || 5000;
-            const referredReward = 2000;
+            const referrerReward = rewardCoins || REFERRER_REWARD_COINS;
+            const referredReward = REFERRED_REWARD_COINS;
 
-            // 1. Credit Referrer (5,000 Oshud Coins)
-            const refAccount = await tx.coinAccount.upsert({
-                where: { userId: ref.referrerId },
-                create: { userId: ref.referrerId, balance: 0 },
-                update: {},
-            });
-            const newRefBalance = refAccount.balance + referrerReward;
-            await tx.coinAccount.update({
-                where: { id: refAccount.id },
-                data: { balance: newRefBalance },
-            });
-            await tx.coinTransaction.create({
-                data: {
-                    accountId: refAccount.id,
-                    type: 'REFERRAL_REWARD',
-                    amount: referrerReward,
-                    balanceAfter: newRefBalance,
-                    referenceType: 'REFERRAL',
-                    referenceId: ref.id,
-                },
-            });
-
-            // 2. Credit Referred User (2,000 Oshud Coins)
-            const newPatientAccount = await tx.coinAccount.upsert({
-                where: { userId: ref.referredUserId },
-                create: { userId: ref.referredUserId, balance: 0 },
-                update: {},
-            });
-            const newPatientBalance = newPatientAccount.balance + referredReward;
-            await tx.coinAccount.update({
-                where: { id: newPatientAccount.id },
-                data: { balance: newPatientBalance },
-            });
-            await tx.coinTransaction.create({
-                data: {
-                    accountId: newPatientAccount.id,
-                    type: 'REFERRAL_REWARD',
-                    amount: referredReward,
-                    balanceAfter: newPatientBalance,
-                    referenceType: 'REFERRAL',
-                    referenceId: ref.id,
-                },
-            });
-
-            const updated = await tx.referral.update({
-                where: { id: ref.id },
-                data: { status: 'REWARDED', rewardCoins: referrerReward, rewardedAt: new Date() },
-            });
+            const result = await creditReferralRewardTx(tx, ref, ref.qualifyingOrderId, referrerReward, referredReward);
+            if (!result) throw new ApiError(400, 'Unable to reward referral');
 
             await tx.auditLog.create({
                 data: {
@@ -217,27 +312,23 @@ export const rewardReferralTx = (referralId: string, rewardCoins: number = 5000,
                     entityId: ref.id,
                     after: {
                         referrerReward,
-                        referrerBalance: newRefBalance,
+                        referrerBalance: result.referrerCoinBalance,
                         referredReward,
-                        referredBalance: newPatientBalance,
+                        referredBalance: result.referredCoinBalance,
                     } as any,
                 },
             });
 
-            return {
-                referral: updated,
-                referrerCoinBalance: newRefBalance,
-                referredCoinBalance: newPatientBalance,
-            };
+            return result;
         },
         { maxWait: 10000, timeout: 30000 }
     );
 
 /**
  * Handles automatic rewarding when an order is placed or delivered:
- * 1. If it is the user's first order and has a PENDING referral:
- *    - Referrer receives 5,000 Oshud Coins
- *    - Referred new patient receives 2,000 Oshud Coins
+ * 1. If the patient has a PENDING referral and this order is > Rs 499 (49900 paise):
+ *    - Referrer receives 5,000 Oshud Coins (Rs 50)
+ *    - Referred new patient receives 2,000 Oshud Coins (Rs 20)
  *    - Referral status marked REWARDED with qualifyingOrderId
  * 2. If order total/subtotal is >= Rs 299 (29900 paise):
  *    - Patient receives 500 Oshud Coins bonus
@@ -248,80 +339,32 @@ export const processFirstOrderReferralAndBonusTx = async (
     patientId: string,
     orderTotalPaise: number
 ) => {
-    // 1. Process Referral Reward on First Order
+    const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { id: true, status: true, subtotalPaise: true, totalPaise: true },
+    });
+
+    if (order && NON_QUALIFYING_ORDER_STATUSES.includes(order.status)) {
+        return;
+    }
+
+    const effectiveAmountPaise = Math.max(
+        order?.subtotalPaise || 0,
+        order?.totalPaise || 0,
+        orderTotalPaise || 0
+    );
+
+    // 1. Process Referral Reward on first qualifying order (> Rs 499)
     const pendingRef = await tx.referral.findUnique({
         where: { referredUserId: patientId },
     });
 
-    if (pendingRef && pendingRef.status === 'PENDING') {
-        const previousOrders = await tx.order.count({
-            where: {
-                patientId,
-                id: { not: orderId },
-                status: { not: 'CANCELLED' },
-            },
-        });
-
-        if (previousOrders === 0) {
-            // Referrer gets 5,000 Oshud Coins
-            const refAccount = await tx.coinAccount.upsert({
-                where: { userId: pendingRef.referrerId },
-                create: { userId: pendingRef.referrerId, balance: 0 },
-                update: {},
-            });
-            const newRefBalance = refAccount.balance + 5000;
-            await tx.coinAccount.update({
-                where: { id: refAccount.id },
-                data: { balance: newRefBalance },
-            });
-            await tx.coinTransaction.create({
-                data: {
-                    accountId: refAccount.id,
-                    type: 'REFERRAL_REWARD',
-                    amount: 5000,
-                    balanceAfter: newRefBalance,
-                    referenceType: 'REFERRAL',
-                    referenceId: pendingRef.id,
-                },
-            });
-
-            // Referred user gets 2,000 Oshud Coins
-            const patientAccount = await tx.coinAccount.upsert({
-                where: { userId: patientId },
-                create: { userId: patientId, balance: 0 },
-                update: {},
-            });
-            const newPatientBalance = patientAccount.balance + 2000;
-            await tx.coinAccount.update({
-                where: { id: patientAccount.id },
-                data: { balance: newPatientBalance },
-            });
-            await tx.coinTransaction.create({
-                data: {
-                    accountId: patientAccount.id,
-                    type: 'REFERRAL_REWARD',
-                    amount: 2000,
-                    balanceAfter: newPatientBalance,
-                    referenceType: 'REFERRAL',
-                    referenceId: pendingRef.id,
-                },
-            });
-
-            // Mark referral as REWARDED
-            await tx.referral.update({
-                where: { id: pendingRef.id },
-                data: {
-                    status: 'REWARDED',
-                    rewardCoins: 5000,
-                    rewardedAt: new Date(),
-                    qualifyingOrderId: orderId,
-                },
-            });
-        }
+    if (pendingRef && pendingRef.status === 'PENDING' && effectiveAmountPaise > MIN_REFERRAL_ORDER_PAISE) {
+        await creditReferralRewardTx(tx, pendingRef, orderId);
     }
 
     // 2. Bonus for orders >= Rs 299 (29900 paise) -> 500 Oshud Coins
-    if (orderTotalPaise >= 29900) {
+    if (effectiveAmountPaise >= 29900) {
         const patientAccount = await tx.coinAccount.upsert({
             where: { userId: patientId },
             create: { userId: patientId, balance: 0 },

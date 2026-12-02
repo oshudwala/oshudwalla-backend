@@ -1040,6 +1040,13 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                 } catch {}
             }
 
+            await processFirstOrderReferralAndBonusTx(
+                tx,
+                order.id,
+                patient.id,
+                Math.max(subtotalPaise, totalPaise)
+            );
+
             return {
                 ...order,
                 deliveryOtp,
