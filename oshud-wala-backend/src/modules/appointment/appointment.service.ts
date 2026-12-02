@@ -1,11 +1,57 @@
+import { prisma } from '../../config/prisma';
 import { AppointmentStatus, QueueStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './appointment.repository';
+import * as notificationService from '../notification/notification.service';
+import { getIO } from '../../config/socket';
 
 type Actor = { id: string; role: RoleName };
 
 const toUtcDate = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
 const todayUtcDate = (): Date => toUtcDate(new Date().toISOString().slice(0, 10));
+
+
+const emitQueueUpdate = (pharmacyDoctorId: string, appointmentDate: Date | string, action: string, meta: Record<string, any> = {}) => {
+    try {
+        const io = getIO();
+        if (!io) return;
+        const dateStr = typeof appointmentDate === "string"
+            ? appointmentDate.slice(0, 10)
+            : new Date(appointmentDate).toISOString().slice(0, 10);
+        io.emit("queue:updated", {
+            pharmacyDoctorId,
+            queueDate: dateStr,
+            action,
+            ...meta,
+            timestamp: new Date().toISOString(),
+        });
+    } catch (err) {
+        console.warn("[Queue Socket Emit Warning]:", (err as any)?.message || err);
+    }
+};
+
+const safeNotify = async (userId: string | undefined | null, payload: {
+    eventType: string;
+    title: string;
+    body: string;
+    priority?: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+    data?: Record<string, any>;
+}) => {
+    if (!userId) return;
+    try {
+        await notificationService.createNotification(userId, {
+            userId,
+            category: 'APPOINTMENT',
+            eventType: payload.eventType,
+            title: payload.title,
+            body: payload.body,
+            priority: payload.priority || 'NORMAL',
+            data: payload.data || {},
+        });
+    } catch (err) {
+        console.warn('[Appointment Notification Warning]:', (err as any)?.message || err);
+    }
+};
 
 const assertCanManageClinicQueue = async (pharmacyDoctorId: string, actor: Actor) => {
     const pd = await repo.findPharmacyDoctorContext(pharmacyDoctorId);
@@ -28,7 +74,62 @@ const assertCanManageClinicQueue = async (pharmacyDoctorId: string, actor: Actor
 };
 
 export const bookAppointment = async (body: any, actor: Actor) => {
-    return await repo.bookAppointmentTx(actor.id, body, actor);
+    const created: any = await repo.bookAppointmentTx(actor.id, body, actor);
+
+    // Notify patient with their assigned queue token
+    await safeNotify(actor.id, {
+        eventType: 'APPOINTMENT_BOOKED',
+        title: `Appointment Confirmed — Token #${created.tokenNumber}`,
+        body: `Your appointment is booked for ${new Date(created.appointmentDate).toISOString().slice(0, 10)}. Your queue token is #${created.tokenNumber}.`,
+        priority: 'NORMAL',
+        data: {
+            appointmentId: created.id,
+            tokenNumber: created.tokenNumber,
+            pharmacyDoctorId: created.pharmacyDoctorId,
+        },
+    });
+
+    // Notify Clinic/Pharmacy staff (owner/receptionists) & Doctor in real time
+    try {
+        const pdInfo = await prisma.pharmacyDoctor.findUnique({
+            where: { id: created.pharmacyDoctorId },
+            include: {
+                doctor: { select: { fullName: true, userId: true } },
+                pharmacy: {
+                    select: {
+                        name: true,
+                        staff: { where: { isActive: true }, select: { userId: true } },
+                    },
+                },
+            },
+        });
+        const staffUserIds = new Set<string>();
+        pdInfo?.pharmacy?.staff?.forEach((st) => {
+            if (st.userId && st.userId !== created.patientId) staffUserIds.add(st.userId);
+        });
+        if (pdInfo?.doctor?.userId && pdInfo.doctor.userId !== created.patientId) {
+            staffUserIds.add(pdInfo.doctor.userId);
+        }
+        const docName = pdInfo?.doctor?.fullName || "Doctor";
+        for (const uid of staffUserIds) {
+            await safeNotify(uid, {
+                eventType: 'NEW_APPOINTMENT_BOOKED',
+                title: `New Booking — Token #${created.tokenNumber}`,
+                body: `New patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
+                priority: 'HIGH',
+                data: {
+                    appointmentId: created.id,
+                    pharmacyDoctorId: created.pharmacyDoctorId,
+                    tokenNumber: created.tokenNumber,
+                },
+            });
+        }
+    } catch (e) {
+        console.warn("[Clinic Booking Notify Warning]:", (e as any)?.message || e);
+    }
+
+    emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
+    return created;
 };
 
 export const fetchMyAppointments = async (patientId: string) => {
@@ -54,7 +155,31 @@ export const cancelAppointment = async (appointmentId: string, cancelReason: str
         throw new ApiError(400, `Cannot cancel an appointment in ${appointment.status} status`);
     }
 
-    return await repo.cancelAppointmentTx(appointment, cancelReason ? String(cancelReason).trim() : null, actor);
+    const cancelled = await repo.cancelAppointmentTx(appointment, cancelReason ? String(cancelReason).trim() : null, actor);
+
+    await safeNotify(appointment.patientId, {
+        eventType: 'APPOINTMENT_CANCELLED',
+        title: `Appointment Cancelled — Token #${appointment.tokenNumber}`,
+        body: cancelReason
+            ? `Your appointment (Token #${appointment.tokenNumber}) was cancelled: ${cancelReason}`
+            : `Your appointment (Token #${appointment.tokenNumber}) has been cancelled.`,
+        priority: 'NORMAL',
+        data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
+    });
+
+    const shifted = (cancelled as any).shifted || [];
+    for (const item of shifted) {
+        await safeNotify(item.patientId, {
+            eventType: 'QUEUE_TOKEN_UPDATED',
+            title: `Queue Updated — New Token #${item.newToken}`,
+            body: `Your queue serial moved up from #${item.oldToken} to #${item.newToken}.`,
+            priority: 'HIGH',
+            data: { appointmentId: item.id, oldToken: item.oldToken, tokenNumber: item.newToken },
+        });
+    }
+
+    emitQueueUpdate(appointment.pharmacyDoctorId, appointment.appointmentDate, 'CANCELLED', { shiftedCount: shifted.length });
+    return cancelled;
 };
 
 export const updateAppointmentStatus = async (
@@ -72,7 +197,70 @@ export const updateAppointmentStatus = async (
         throw new ApiError(400, `Appointment is already ${appointment.status}`);
     }
 
-    return await repo.updateAppointmentStatusTx(appointment, status, doctorNotes, actor);
+    const updated = await repo.updateAppointmentStatusTx(appointment, status, doctorNotes, actor);
+
+    // Send real-time queue notifications based on status transition
+    if (status === 'CHECKED_IN') {
+        await safeNotify(appointment.patientId, {
+            eventType: 'QUEUE_CHECKED_IN',
+            title: `Checked In — Token #${appointment.tokenNumber}`,
+            body: `You are checked in for your appointment. Please wait for your turn.`,
+            data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
+        });
+    } else if (status === 'IN_CONSULTATION') {
+        // 1. Notify the called patient
+        await safeNotify(appointment.patientId, {
+            eventType: 'QUEUE_YOUR_TURN',
+            title: `It's Your Turn! — Token #${appointment.tokenNumber}`,
+            body: `Token #${appointment.tokenNumber} is now being called. Please proceed to the doctor's cabin.`,
+            priority: 'HIGH',
+            data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
+        });
+
+        // 2. Notify the next waiting patient in the queue
+        try {
+            const queue = await repo.getQueueForDate(appointment.pharmacyDoctorId, appointment.appointmentDate);
+            const nextWaiting = (queue?.appointments || []).find(
+                (entry: any) =>
+                    entry.tokenNumber > appointment.tokenNumber &&
+                    (entry.status === 'BOOKED' || entry.status === 'CHECKED_IN')
+            );
+            const nextFull = nextWaiting ? await repo.findAppointmentById(nextWaiting.id) : null;
+            if (nextWaiting && nextFull?.patientId) {
+                await safeNotify(nextFull.patientId, {
+                    eventType: 'QUEUE_UP_NEXT',
+                    title: `Get Ready! You're Next — Token #${nextWaiting.tokenNumber}`,
+                    body: `Currently serving Token #${appointment.tokenNumber}. Please be ready near the consultation room.`,
+                    priority: 'HIGH',
+                    data: {
+                        appointmentId: nextWaiting.id,
+                        tokenNumber: nextWaiting.tokenNumber,
+                        currentTokenNumber: appointment.tokenNumber,
+                    },
+                });
+            }
+        } catch (err) {
+            console.warn('[Next-In-Queue Notification Warning]:', (err as any)?.message || err);
+        }
+    } else if (status === 'COMPLETED') {
+        await safeNotify(appointment.patientId, {
+            eventType: 'APPOINTMENT_COMPLETED',
+            title: `Consultation Completed — Token #${appointment.tokenNumber}`,
+            body: `Your consultation for Token #${appointment.tokenNumber} is complete. Get well soon!`,
+            data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
+        });
+    } else if (status === 'NO_SHOW') {
+        await safeNotify(appointment.patientId, {
+            eventType: 'QUEUE_SKIPPED',
+            title: `Token #${appointment.tokenNumber} Skipped`,
+            body: `You were marked as No-Show for Token #${appointment.tokenNumber}. Please contact the reception desk.`,
+            priority: 'HIGH',
+            data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
+        });
+    }
+
+    emitQueueUpdate(appointment.pharmacyDoctorId, appointment.appointmentDate, status, { tokenNumber: appointment.tokenNumber });
+    return updated;
 };
 
 export const fetchLiveQueue = async (pharmacyDoctorId: string, date?: string) => {

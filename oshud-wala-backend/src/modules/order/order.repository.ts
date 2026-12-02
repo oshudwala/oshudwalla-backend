@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { OrderStatus, RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
+import { calculateOrderBill, calcPlatformFeePaise } from '../billing/billing.service';
 import { decryptOtp } from '../delivery/delivery.crypto';
 import { processFirstOrderReferralAndBonusTx } from '../referral/referral.repository';
 
@@ -296,46 +297,15 @@ export const placeOrderFromCartTx = (
                 }
             }
 
-            // Fee calculations:
-            // Packaging fee: fixed ₹6 (600 paise)
-            let packagingFeePaise = 600;
-            if (passedFees && passedFees.packagingFeePaise !== undefined && passedFees.packagingFeePaise !== null) {
-                packagingFeePaise = Number(passedFees.packagingFeePaise);
-            } else if (passedFees && passedFees.packagingFee !== undefined && passedFees.packagingFee !== null) {
-                packagingFeePaise = Math.round(Number(passedFees.packagingFee) * 100);
-            } else if (subtotalPaise <= 0) {
-                packagingFeePaise = 0;
-            }
-
-            // Platform fee: tiered based on subtotal in rupees
-            const subtotalRs = subtotalPaise / 100;
-            const calcPlatformFeeRs =
-                subtotalRs <= 0 ? 0 :
-                subtotalRs < 999 ? 9 :
-                subtotalRs < 1999 ? 12 :
-                subtotalRs < 2999 ? 15 :
-                subtotalRs < 3999 ? 20 :
-                subtotalRs < 5000 ? 25 : 30;
-
-            let platformFeePaise = calcPlatformFeeRs * 100;
-            if (passedFees && passedFees.platformFeePaise !== undefined && passedFees.platformFeePaise !== null) {
-                platformFeePaise = Number(passedFees.platformFeePaise);
-            } else if (passedFees && passedFees.platformFee !== undefined && passedFees.platformFee !== null) {
-                platformFeePaise = Math.round(Number(passedFees.platformFee) * 100);
-            }
-
-            // Delivery fee rule: Below ₹499 is ₹30 (3000 paise), ₹499+ is FREE (0 paise)
-            let deliveryFeePaise = subtotalPaise < 49900 ? 3000 : 0;
-            if (passedFees && passedFees.deliveryFeePaise !== undefined && passedFees.deliveryFeePaise !== null) {
-                deliveryFeePaise = Number(passedFees.deliveryFeePaise);
-            } else if (passedFees && passedFees.deliveryFee !== undefined && passedFees.deliveryFee !== null) {
-                deliveryFeePaise = Math.round(Number(passedFees.deliveryFee) * 100);
-            }
-
-            const totalPaise = Math.max(
-                0,
-                subtotalPaise - discountPaise - coinDiscountPaise + deliveryFeePaise + packagingFeePaise + platformFeePaise
-            );
+            // Fees: backend billing service is the ONLY source of truth
+            const bill = calculateOrderBill({
+                totalMrpPaise: subtotalPaise,
+                discountPaise,
+            });
+            const packagingFeePaise = bill.packagingFeePaise;
+            const platformFeePaise = bill.platformFeePaise;
+            const deliveryFeePaise = bill.deliveryFeePaise;
+            const totalPaise = Math.max(0, bill.patientPayablePaise - coinDiscountPaise);
             const orderNumber = `ORD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
             const deliveryOtp = String(crypto.randomInt(1000, 10000));
 
@@ -372,6 +342,8 @@ export const placeOrderFromCartTx = (
                     couponDiscountPaise: discountPaise,
                     coinDiscountPaise,
                     deliveryFeePaise,
+                    packagingFeePaise,
+                    platformFeePaise,
                     totalPaise,
                     coinsUsed,
                     idempotencyKey,
@@ -388,14 +360,6 @@ export const placeOrderFromCartTx = (
                 include: { items: true },
             });
 
-            try {
-                await tx.$executeRawUnsafe(
-                    `UPDATE orders SET "packagingFeePaise" = $1, "platformFeePaise" = $2 WHERE id = $3::uuid`,
-                    packagingFeePaise,
-                    platformFeePaise,
-                    order.id
-                );
-            } catch (err) {}
 
             if (coinsUsed > 0) {
                 const coinAccount = await tx.coinAccount.findUnique({ where: { userId: patientId } });
@@ -531,23 +495,12 @@ export const formatSingleOrder = (o: any) => {
         packagingFee = 0;
     }
 
-    const subtotalRs = subtotal;
-    const calcPlatformFeeRs =
-        subtotalRs <= 0
-            ? 0
-            : subtotalRs < 999
-            ? 9
-            : subtotalRs < 1999
-            ? 12
-            : subtotalRs < 2999
-            ? 15
-            : subtotalRs < 3999
-            ? 20
-            : subtotalRs < 5000
-            ? 25
-            : 30;
+    const discount = Number(o.couponDiscountPaise || 0) / 100;
+    const coinDiscount = Number(o.coinDiscountPaise || 0) / 100;
+    const finalMedicine = Math.max(0, subtotal - discount);
 
-    let platformFee = calcPlatformFeeRs;
+    // Stored fee wins (old orders are never recalculated); fallback = billing service
+    let platformFee = calcPlatformFeePaise(Math.round(finalMedicine * 100)) / 100;
     if (o.platformFeePaise !== undefined && o.platformFeePaise !== null) {
         platformFee = Number(o.platformFeePaise) / 100;
     } else if (addr.platformFeePaise !== undefined && addr.platformFeePaise !== null) {
@@ -556,22 +509,19 @@ export const formatSingleOrder = (o: any) => {
         platformFee = Number(addr.platformFee);
     }
 
-    const discount = Number(o.couponDiscountPaise || 0) / 100;
-    const coinDiscount = Number(o.coinDiscountPaise || 0) / 100;
     const discountType = addr.discountType || (discount > 0 ? 'PERCENT' : undefined);
     const discountValue =
         addr.discountValue || (discount > 0 && subtotal > 0 ? Math.round((discount / subtotal) * 100) : 0);
 
-    const expectedTotal = Math.max(0, subtotal - discount - coinDiscount + deliveryFee + packagingFee + platformFee);
+    const expectedTotal = Math.max(0, finalMedicine - coinDiscount + deliveryFee + packagingFee + platformFee);
     let total = Number(o.totalPaise || 0) / 100;
-
     if (total <= 0 || ((packagingFee > 0 || platformFee > 0) && Math.abs(total - (subtotal - discount - coinDiscount + deliveryFee)) < 0.05)) {
         total = expectedTotal;
     }
 
-    const grossBill = total;
-    // Net earning: gross bill minus platform fee, packaging fee & delivery charge
-    const netEarning = Math.max(0, grossBill - platformFee - packagingFee - deliveryFee);
+    const grossBill = total; // patient payable
+    // Pharmacy net earning = final discounted medicine amount ONLY
+    const netEarning = finalMedicine;
 
     const riderUser = o.delivery?.rider;
     const assignedRider = riderUser
@@ -616,7 +566,10 @@ export const formatSingleOrder = (o: any) => {
         platformFeePaise: Math.round(platformFee * 100),
         grossBill,
         netEarning,
+        finalMedicineAmount: finalMedicine,
+        deliveryType: addr.deliveryType || 'DELIVERY',
         discount,
+
         discountType,
         discountValue,
         coinDiscount,
@@ -872,39 +825,15 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
 
             const subtotalPaise = Math.round(Number(body.subtotal) * 100);
             const discountPaise = Math.round((Number(body.discount) || 0) * 100);
-            const deliveryFeePaise =
-                body.deliveryType === 'PICKUP'
-                    ? 0
-                    : body.deliveryFee !== undefined
-                    ? Math.round(Number(body.deliveryFee) * 100)
-                    : Number(body.subtotal) < 499
-                    ? 3000
-                    : 0;
-            const packagingFeePaise = Math.round((Number(body.packagingFee) ?? 6) * 100);
-            const subtotalRs = Number(body.subtotal) || 0;
-            const calcPlatformFeeRs =
-                subtotalRs <= 0
-                    ? 0
-                    : subtotalRs < 999
-                    ? 9
-                    : subtotalRs < 1999
-                    ? 12
-                    : subtotalRs < 2999
-                    ? 15
-                    : subtotalRs < 3999
-                    ? 20
-                    : subtotalRs < 5000
-                    ? 25
-                    : 30;
-            const platformFeePaise = Math.round(
-                (body.platformFee !== undefined && Number(body.platformFee) > 0
-                    ? Number(body.platformFee)
-                    : calcPlatformFeeRs) * 100
-            );
-            const totalPaise = Math.max(
-                0,
-                subtotalPaise - discountPaise + packagingFeePaise + platformFeePaise + deliveryFeePaise
-            );
+            const bill = calculateOrderBill({
+                totalMrpPaise: subtotalPaise,
+                discountPaise,
+                isPickup: body.deliveryType === 'PICKUP',
+            });
+            const packagingFeePaise = bill.packagingFeePaise;
+            const platformFeePaise = bill.platformFeePaise;
+            const deliveryFeePaise = bill.deliveryFeePaise;
+            const totalPaise = bill.patientPayablePaise;
 
             const orderNumber = `OW-WALK-${Date.now().toString().slice(-6)}-${crypto
                 .randomBytes(2)
@@ -996,6 +925,8 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                     subtotalPaise,
                     couponDiscountPaise: discountPaise,
                     deliveryFeePaise,
+                    packagingFeePaise,
+                    platformFeePaise,
                     totalPaise,
                     items: { create: orderItemsData },
                     history: {
@@ -1018,14 +949,6 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                 },
             });
 
-            try {
-                await tx.$executeRawUnsafe(
-                    `UPDATE orders SET "packagingFeePaise" = $1, "platformFeePaise" = $2 WHERE id = $3::uuid`,
-                    packagingFeePaise,
-                    platformFeePaise,
-                    order.id
-                );
-            } catch (err) {}
 
             if (linkedPrescriptionId) {
                 try {

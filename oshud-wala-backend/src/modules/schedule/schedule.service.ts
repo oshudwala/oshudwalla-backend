@@ -210,7 +210,12 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
 
             if (!isHoliday && (!exc || exc.type !== 'LEAVE')) {
                 const wom = getWeekOfMonth(targetDate);
-                const matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
+                let matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
+                if (schedules.length === 0 && matching.length === 0) {
+                    matching = [
+                        { startMinute: 540, endMinute: 1260, slotDurationMinutes: 720, slotCapacity: 200 },
+                    ] as any;
+                }
                 const dynamicSlots: any[] = [];
                 for (const s of matching) {
                     const sMin = (exc && exc.type === 'MODIFIED_HOURS' && exc.startMinute != null) ? exc.startMinute : s.startMinute;
