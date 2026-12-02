@@ -364,3 +364,60 @@ export const removePharmacy = async (pharmacyId: string, actor: Actor) => {
     return await pharmacyRepo.deletePharmacyAndStaff(pharmacyId, actor);
 };
 
+
+export const assignReceptionistDoctor = async (
+    pharmacyId: string,
+    staffId: string,
+    pharmacyDoctorId: string | null,
+    actor: Actor
+) => {
+    await assertCanEditPharmacy(pharmacyId, actor);
+    const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
+    if (!staff) throw new ApiError(404, "Receptionist not found for this pharmacy");
+    const updated = await (await import("../../config/prisma")).prisma.pharmacyStaff.update({
+        where: { id: staff.id },
+        data: { licenseNo: pharmacyDoctorId || null },
+        include: { user: { select: { id: true, fullName: true, phone: true, email: true, status: true } } },
+    });
+    return { ...updated, assignedPharmacyDoctorId: updated.licenseNo || null };
+};
+
+export const changeReceptionistPassword = async (
+    pharmacyId: string,
+    staffId: string,
+    newPassword: string,
+    actor: Actor
+) => {
+    await assertCanEditPharmacy(pharmacyId, actor);
+    if (!newPassword || String(newPassword).trim().length < 6) {
+        throw new ApiError(400, "Password must be at least 6 characters");
+    }
+    const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
+    if (!staff) throw new ApiError(404, "Receptionist not found for this pharmacy");
+    const bcryptMod = await import("bcrypt");
+    const hash = await bcryptMod.default.hash(String(newPassword).trim(), 10);
+    await (await import("../../config/prisma")).prisma.user.update({
+        where: { id: staff.userId },
+        data: { passwordHash: hash },
+    });
+    return { staffId: staff.id, userId: staff.userId, updated: true };
+};
+
+export const deleteReceptionist = async (
+    pharmacyId: string,
+    staffId: string,
+    actor: Actor
+) => {
+    await assertCanEditPharmacy(pharmacyId, actor);
+    const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
+    if (!staff) throw new ApiError(404, "Receptionist not found for this pharmacy");
+    const { prisma } = await import("../../config/prisma");
+    await prisma.$transaction(async (tx) => {
+        await tx.pharmacyStaff.delete({ where: { id: staff.id } });
+        await tx.user.update({
+            where: { id: staff.userId },
+            data: { status: "DEACTIVATED" },
+        });
+    });
+    return { staffId: staff.id, deleted: true };
+};

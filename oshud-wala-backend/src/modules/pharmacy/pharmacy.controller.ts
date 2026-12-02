@@ -107,3 +107,31 @@ export const deletePharmacy = asyncHandler(async (req: AuthRequest, res: Respons
     const data = await pharmacyService.removePharmacy(req.params.id, actor);
     res.status(200).json(new ApiResponse(200, data, "Pharmacy and staff deleted successfully"));
 });
+
+export const assignReceptionistDoctor = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const data = await pharmacyService.assignReceptionistDoctor(
+        req.params.id,
+        req.params.staffId,
+        req.body.pharmacyDoctorId || null,
+        actor
+    );
+    res.status(200).json(new ApiResponse(200, data, "Doctor assigned to receptionist successfully"));
+});
+
+export const changeReceptionistPassword = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const data = await pharmacyService.changeReceptionistPassword(
+        req.params.id,
+        req.params.staffId,
+        req.body.password,
+        actor
+    );
+    res.status(200).json(new ApiResponse(200, data, "Receptionist password updated successfully"));
+});
+
+export const deleteReceptionist = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const data = await pharmacyService.deleteReceptionist(req.params.id, req.params.staffId, actor);
+    res.status(200).json(new ApiResponse(200, data, "Receptionist deleted successfully"));
+});

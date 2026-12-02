@@ -17,6 +17,9 @@ import {
     createReceptionist,
     getReceptionists,
     updateReceptionistStatus,
+    assignReceptionistDoctor,
+    changeReceptionistPassword,
+    deleteReceptionist,
     deletePharmacy,
 } from './pharmacy.controller';
 import { validate } from '../../middlewares/validate.middleware';
@@ -70,6 +73,9 @@ router.delete('/:id/holidays/:holidayId', authorizeRoles('SUPER_ADMIN', 'PHARMAC
 router.post('/:id/receptionists', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(createReceptionistSchema), createReceptionist);
 router.get('/:id/receptionists', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(listReceptionistsSchema), getReceptionists);
 router.patch('/:id/receptionists/:staffId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(updateReceptionistStatusSchema), updateReceptionistStatus);
+router.patch('/:id/receptionists/:staffId/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), assignReceptionistDoctor);
+router.patch('/:id/receptionists/:staffId/password', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), changeReceptionistPassword);
+router.delete('/:id/receptionists/:staffId', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), deleteReceptionist);
 router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), autoUpload({ folder: 'pharmacies', targetBodyKey: 'logoUrl', nameFromBody: 'name' }), validate(updatePharmacySchema), updatePharmacyProfile);
 
 export default router;
