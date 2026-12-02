@@ -34,9 +34,9 @@ router.post('/', authorizeRoles('SUPER_ADMIN'), validate(createGlobalDoctorSchem
 
 // Pharmacy-doctor assignment (declared before '/:id')
 router.get('/pharmacy/:pharmacyId', getDoctorsList);
-router.post('/onboard', authorizeRoles('SUPER_ADMIN'), validate(addDoctorSchema), onboardDoctor);
-router.post('/assign', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(assignDoctorSchema), assignDoctor);
-router.patch('/assign/:assignmentId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(updateAssignmentStatusSchema), updateAssignmentStatus);
+router.post('/onboard', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(addDoctorSchema), onboardDoctor);
+router.post('/assign', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(assignDoctorSchema), assignDoctor);
+router.patch('/assign/:assignmentId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateAssignmentStatusSchema), updateAssignmentStatus);
 
 // Single global doctor profile update
 router.put('/:id', authorizeRoles('SUPER_ADMIN'), validate(updateGlobalDoctorSchema), updateGlobalDoctor);
