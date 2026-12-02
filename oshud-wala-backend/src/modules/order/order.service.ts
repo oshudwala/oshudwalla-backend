@@ -3,6 +3,7 @@ import { ApiError } from '../../utils/apiError';
 import * as orderRepo from './order.repository';
 import { enqueueNotification } from '../notification/notification.queue';
 import { prisma } from '../../config/prisma';
+import { calcPlatformFeePaise } from '../billing/billing.service';
 
 type Actor = { id: string; role: RoleName };
 
@@ -314,14 +315,11 @@ export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
         packagingFee = 0;
     }
 
-    let platformFee =
-        subtotal <= 0 ? 0 :
-        subtotal < 999 ? 9 :
-        subtotal < 1999 ? 12 :
-        subtotal < 2999 ? 15 :
-        subtotal < 3999 ? 20 :
-        subtotal < 5000 ? 25 : 30;
+    const discount = Number(order.couponDiscountPaise || 0) / 100;
+    const coinDiscount = Number(order.coinDiscountPaise || 0) / 100;
+    const finalMedicine = Math.max(0, subtotal - discount);
 
+    let platformFee = calcPlatformFeePaise(Math.round(finalMedicine * 100)) / 100;
     if ((order as any).platformFeePaise !== undefined && (order as any).platformFeePaise !== null) {
         platformFee = Number((order as any).platformFeePaise) / 100;
     } else if (addr.platformFee !== undefined && addr.platformFee !== null) {
@@ -331,9 +329,7 @@ export const getOrderInvoiceData = async (orderId: string, actor: Actor) => {
     }
 
     const deliveryFee = Number(order.deliveryFeePaise || 0) / 100;
-    const discount = Number(order.couponDiscountPaise || 0) / 100;
-    const coinDiscount = Number(order.coinDiscountPaise || 0) / 100;
-    const total = Math.max(0, subtotal - discount - coinDiscount + deliveryFee + packagingFee + platformFee);
+    const total = Math.max(0, finalMedicine - coinDiscount + deliveryFee + packagingFee + platformFee);
 
     return {
         ...order,

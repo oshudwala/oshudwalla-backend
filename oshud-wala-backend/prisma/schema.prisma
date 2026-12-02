@@ -165,6 +165,7 @@ enum WalletOwnerType {
 }
 
 enum LedgerTxType {
+  ORDER_EARNING
   RIDER_EARNING
   COD_COLLECTED
   COD_DEPOSIT_VERIFIED
@@ -991,6 +992,8 @@ model Order {
   couponDiscountPaise Int           @default(0)
   coinDiscountPaise   Int           @default(0)
   deliveryFeePaise    Int           @default(0)
+  packagingFeePaise   Int?          @default(600)
+  platformFeePaise    Int?          @default(900)
   totalPaise          Int
   couponId            String?       @db.Uuid
   coinsUsed           Int           @default(0)

@@ -14,16 +14,6 @@ const ownerTypeForRole = (role: RoleName): WalletOwnerType => {
 export const serializeBigInts = (obj: any): any =>
     JSON.parse(JSON.stringify(obj, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
 
-const calcPlatformFeePaise = (subtotalPaise: number): number => {
-    const rs = subtotalPaise / 100;
-    if (rs <= 0) return 0;
-    if (rs < 999) return 900;
-    if (rs < 1999) return 1200;
-    if (rs < 2999) return 1500;
-    if (rs < 3999) return 2000;
-    if (rs < 5000) return 2500;
-    return 3000;
-};
 
 export const getOrCreateUserWallet = async (userId: string, role: RoleName) => {
     const ownerType = ownerTypeForRole(role);
@@ -46,71 +36,6 @@ export const getOrCreateUserWallet = async (userId: string, role: RoleName) => {
         },
     });
 
-    // Auto-sync Pharmacy available balance from DELIVERED orders net earnings minus withdrawals
-    if (role === 'PHARMACY' || role === 'RECEPTIONIST') {
-        const staff = await prisma.pharmacyStaff.findFirst({
-            where: { userId, isActive: true },
-        });
-        const pharmacyId =
-            staff?.pharmacyId ||
-            (await prisma.pharmacy.findFirst({ where: { isPrimary: true, status: 'ACTIVE' } }))?.id;
-
-        if (pharmacyId) {
-            const [deliveredOrders, withdrawals] = await Promise.all([
-                prisma.order.findMany({
-                    where: { pharmacyId, status: 'DELIVERED' },
-                    select: { subtotalPaise: true, deliveryFeePaise: true, totalPaise: true },
-                }),
-                prisma.withdrawalRequest.findMany({
-                    where: {
-                        walletId: wallet.id,
-                        status: { in: ['REQUESTED', 'APPROVED', 'PAID'] },
-                    },
-                    select: { amountPaise: true, status: true },
-                }),
-            ]);
-
-            let totalNetPaise = BigInt(0);
-            for (const o of deliveredOrders) {
-                const gross = Number(o.totalPaise || 0);
-                const platformFee = calcPlatformFeePaise(Number(o.subtotalPaise || 0));
-                const packagingFee = 600; // ₹6 fixed
-                const deliveryFee = Number(o.deliveryFeePaise || 0);
-                const net = Math.max(0, gross - platformFee - packagingFee - deliveryFee);
-                totalNetPaise += BigInt(net);
-            }
-
-            let paidPaise = BigInt(0);
-            let heldPaise = BigInt(0);
-            for (const w of withdrawals) {
-                if (w.status === 'PAID') paidPaise += w.amountPaise;
-                else heldPaise += w.amountPaise;
-            }
-
-            const availablePaise =
-                totalNetPaise > paidPaise + heldPaise
-                    ? totalNetPaise - paidPaise - heldPaise
-                    : BigInt(0);
-
-            if (wallet.balancePaise !== availablePaise || wallet.heldPaise !== heldPaise) {
-                wallet = await prisma.wallet.update({
-                    where: { id: wallet.id },
-                    data: { balancePaise: availablePaise, heldPaise },
-                    include: {
-                        entries: {
-                            orderBy: { createdAt: 'desc' },
-                            take: 30,
-                            include: {
-                                transaction: {
-                                    select: { txType: true, description: true, referenceType: true, referenceId: true },
-                                },
-                            },
-                        },
-                    },
-                });
-            }
-        }
-    }
 
     return serializeBigInts({
         ...wallet,

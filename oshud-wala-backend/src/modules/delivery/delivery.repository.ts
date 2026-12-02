@@ -802,7 +802,76 @@ export const findActiveCustomerDeliveryOtp = (orderId: string, customerId: strin
         orderBy: { createdAt: 'desc' },
     });
 
+export const creditPharmacyOrderEarningTx = async (
+    tx: any,
+    order: { id: string; orderNumber?: string | null; pharmacyId: string; subtotalPaise: number; couponDiscountPaise?: number | null },
+    actorId?: string | null
+) => {
+    const earningPaise = Math.max(0, Number(order.subtotalPaise || 0) - Number(order.couponDiscountPaise || 0));
+    if (earningPaise <= 0) return null;
+
+    const idempotencyKey = `ORDER_EARNING:${order.id}`;
+    const existing = await tx.ledgerTransaction.findUnique({ where: { idempotencyKey } });
+    if (existing) return existing;
+
+    const ownerStaff =
+        (await tx.pharmacyStaff.findFirst({
+            where: { pharmacyId: order.pharmacyId, staffRole: 'OWNER', isActive: true },
+            select: { userId: true },
+        })) ||
+        (await tx.pharmacyStaff.findFirst({
+            where: { pharmacyId: order.pharmacyId, isActive: true },
+            select: { userId: true },
+        }));
+
+    const ownerKey = ownerStaff?.userId ? `PHARMACY:${ownerStaff.userId}` : `PHARMACY:${order.pharmacyId}`;
+    const wallet = await tx.wallet.upsert({
+        where: { ownerKey },
+        create: {
+            ownerKey,
+            ownerType: 'PHARMACY',
+            ...(ownerStaff?.userId ? { userId: ownerStaff.userId } : {}),
+            balancePaise: BigInt(0),
+            heldPaise: BigInt(0),
+        },
+        update: {},
+    });
+
+    const earningBig = BigInt(earningPaise);
+    const newBalance = wallet.balancePaise + earningBig;
+
+    await tx.wallet.update({
+        where: { id: wallet.id },
+        data: { balancePaise: newBalance, version: { increment: 1 } },
+    });
+
+    const ledgerTx = await tx.ledgerTransaction.create({
+        data: {
+            txType: 'ORDER_EARNING',
+            referenceType: 'ORDER',
+            referenceId: order.id,
+            idempotencyKey,
+            description: `Pharmacy medicine earning for order ${order.orderNumber || order.id}`,
+            createdBy: actorId || null,
+        },
+    });
+
+    await tx.ledgerEntry.create({
+        data: {
+            transactionId: ledgerTx.id,
+            walletId: wallet.id,
+            entryType: 'CREDIT',
+            amountPaise: earningBig,
+            balanceAfterPaise: newBalance,
+            heldAfterPaise: wallet.heldPaise,
+        },
+    });
+
+    return ledgerTx;
+};
+
 export const completeDeliveryWithOtpTx = (
+
     deliveryId: string,
     riderId: string,
     otp: string,
@@ -888,6 +957,7 @@ export const completeDeliveryWithOtpTx = (
                     },
                 });
                 await processFirstOrderReferralAndBonusTx(tx, order.id, order.patientId, order.totalPaise);
+                await creditPharmacyOrderEarningTx(tx, order, actor.id);
                 return { success: true, orderId: order.id, status: 'DELIVERED', paymentMethod: cleanPaymentMethod };
             }
 
@@ -1057,6 +1127,9 @@ export const completeDeliveryWithOtpTx = (
                 }
                 currentBalance = newBalance;
             }
+
+            // 3. Credit Pharmacy Wallet with finalMedicinePaise (idempotent)
+            await creditPharmacyOrderEarningTx(tx, delivery.order, actor.id);
 
             return {
                 deliveryId: completedDelivery.id,
