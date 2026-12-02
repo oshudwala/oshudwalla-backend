@@ -213,8 +213,7 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                 let matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
                 if (schedules.length === 0 && matching.length === 0) {
                     matching = [
-                        { startMinute: 600, endMinute: 780, slotDurationMinutes: 30, slotCapacity: 5 },
-                        { startMinute: 1020, endMinute: 1200, slotDurationMinutes: 30, slotCapacity: 5 },
+                        { startMinute: 540, endMinute: 1260, slotDurationMinutes: 720, slotCapacity: 200 },
                     ] as any;
                 }
                 const dynamicSlots: any[] = [];

@@ -249,10 +249,24 @@ export const listPharmacyDoctorAppointments = (pharmacyDoctorId: string, appoint
 export const cancelAppointmentTx = (appointment: any, cancelReason: string | null, actor: Actor) =>
     prisma.$transaction(
         async (tx) => {
+            const oldToken = appointment.tokenNumber;
+
+            // Free up the token number safely (negative value avoids unique collision)
+            const minNeg = await tx.appointment.aggregate({
+                where: {
+                    pharmacyDoctorId: appointment.pharmacyDoctorId,
+                    appointmentDate: appointment.appointmentDate,
+                    tokenNumber: { lt: 0 },
+                },
+                _min: { tokenNumber: true },
+            });
+            const archivedToken = (minNeg._min.tokenNumber ?? 0) - 1;
+
             const updated = await tx.appointment.update({
                 where: { id: appointment.id },
                 data: {
                     status: 'CANCELLED',
+                    tokenNumber: archivedToken,
                     cancelledAt: new Date(),
                     cancelReason,
                 },
@@ -263,6 +277,53 @@ export const cancelAppointmentTx = (appointment: any, cancelReason: string | nul
                 data: { bookedCount: { decrement: 1 } },
             });
 
+            // Shift all higher active tokens down by 1 (e.g. #3 -> #2, #4 -> #3)
+            const higherAppointments = await tx.appointment.findMany({
+                where: {
+                    pharmacyDoctorId: appointment.pharmacyDoctorId,
+                    appointmentDate: appointment.appointmentDate,
+                    status: { not: 'CANCELLED' },
+                    tokenNumber: { gt: oldToken },
+                },
+                orderBy: { tokenNumber: 'asc' },
+            });
+
+            const shifted: Array<{ id: string; patientId: string; oldToken: number; newToken: number }> = [];
+            for (const item of higherAppointments) {
+                const newToken = item.tokenNumber - 1;
+                await tx.appointment.update({
+                    where: { id: item.id },
+                    data: { tokenNumber: newToken },
+                });
+                shifted.push({
+                    id: item.id,
+                    patientId: item.patientId,
+                    oldToken: item.tokenNumber,
+                    newToken,
+                });
+            }
+
+            // Recalculate QueueDay lastTokenIssued so next booking gets exact next serial
+            const maxActive = await tx.appointment.aggregate({
+                where: {
+                    pharmacyDoctorId: appointment.pharmacyDoctorId,
+                    appointmentDate: appointment.appointmentDate,
+                    status: { not: 'CANCELLED' },
+                    tokenNumber: { gt: 0 },
+                },
+                _max: { tokenNumber: true },
+            });
+
+            await tx.queueDay.updateMany({
+                where: {
+                    pharmacyDoctorId: appointment.pharmacyDoctorId,
+                    queueDate: appointment.appointmentDate,
+                },
+                data: {
+                    lastTokenIssued: maxActive._max.tokenNumber ?? 0,
+                },
+            });
+
             await tx.auditLog.create({
                 data: {
                     actorId: actor.id,
@@ -270,12 +331,12 @@ export const cancelAppointmentTx = (appointment: any, cancelReason: string | nul
                     action: 'APPOINTMENT_CANCELLED',
                     entityType: 'Appointment',
                     entityId: appointment.id,
-                    before: { status: appointment.status } as any,
-                    after: { status: updated.status, cancelReason } as any,
+                    before: { status: appointment.status, tokenNumber: oldToken } as any,
+                    after: { status: updated.status, cancelReason, shiftedCount: shifted.length } as any,
                 },
             });
 
-            return updated;
+            return { ...updated, shifted };
         },
         { maxWait: 10000, timeout: 30000 }
     );

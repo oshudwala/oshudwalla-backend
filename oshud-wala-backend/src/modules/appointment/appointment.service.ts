@@ -2,11 +2,32 @@ import { AppointmentStatus, QueueStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './appointment.repository';
 import * as notificationService from '../notification/notification.service';
+import { getIO } from '../../config/socket';
 
 type Actor = { id: string; role: RoleName };
 
 const toUtcDate = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
 const todayUtcDate = (): Date => toUtcDate(new Date().toISOString().slice(0, 10));
+
+
+const emitQueueUpdate = (pharmacyDoctorId: string, appointmentDate: Date | string, action: string, meta: Record<string, any> = {}) => {
+    try {
+        const io = getIO();
+        if (!io) return;
+        const dateStr = typeof appointmentDate === "string"
+            ? appointmentDate.slice(0, 10)
+            : new Date(appointmentDate).toISOString().slice(0, 10);
+        io.emit("queue:updated", {
+            pharmacyDoctorId,
+            queueDate: dateStr,
+            action,
+            ...meta,
+            timestamp: new Date().toISOString(),
+        });
+    } catch (err) {
+        console.warn("[Queue Socket Emit Warning]:", (err as any)?.message || err);
+    }
+};
 
 const safeNotify = async (userId: string | undefined | null, payload: {
     eventType: string;
@@ -67,6 +88,7 @@ export const bookAppointment = async (body: any, actor: Actor) => {
         },
     });
 
+    emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
     return created;
 };
 
@@ -105,6 +127,18 @@ export const cancelAppointment = async (appointmentId: string, cancelReason: str
         data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
     });
 
+    const shifted = (cancelled as any).shifted || [];
+    for (const item of shifted) {
+        await safeNotify(item.patientId, {
+            eventType: 'QUEUE_TOKEN_UPDATED',
+            title: `Queue Updated — New Token #${item.newToken}`,
+            body: `Your queue serial moved up from #${item.oldToken} to #${item.newToken}.`,
+            priority: 'HIGH',
+            data: { appointmentId: item.id, oldToken: item.oldToken, tokenNumber: item.newToken },
+        });
+    }
+
+    emitQueueUpdate(appointment.pharmacyDoctorId, appointment.appointmentDate, 'CANCELLED', { shiftedCount: shifted.length });
     return cancelled;
 };
 
@@ -185,6 +219,7 @@ export const updateAppointmentStatus = async (
         });
     }
 
+    emitQueueUpdate(appointment.pharmacyDoctorId, appointment.appointmentDate, status, { tokenNumber: appointment.tokenNumber });
     return updated;
 };
 
