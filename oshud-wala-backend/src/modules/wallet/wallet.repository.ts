@@ -340,12 +340,42 @@ export const reviewWithdrawalTx = (
         { maxWait: 10000, timeout: 30000 }
     );
 
+const getIstParts = (dateVal: any) => {
+    if (!dateVal) return null;
+    const d = dateVal instanceof Date ? dateVal : new Date(dateVal);
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).formatToParts(d);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (!year || !month || !day) return null;
+    const monthShort = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        month: 'short',
+    }).format(d);
+    return {
+        monthKey: `${year}-${month}`,
+        dateKey: `${year}-${month}-${day}`,
+        dateLabel: `${Number(day)} ${monthShort} ${year}`,
+    };
+};
+
 export const getAdminFinanceOverview = async (selectedMonth?: string) => {
-    const currentMonthKey = selectedMonth || new Date().toISOString().slice(0, 7);
+    const nowIst = getIstParts(new Date())!;
+    const currentMonthKey =
+        selectedMonth && /^\d{4}-\d{2}$/.test(selectedMonth.trim())
+            ? selectedMonth.trim()
+            : nowIst.monthKey;
     const [currentYear, currentMonthNum] = currentMonthKey.split('-').map(Number);
 
-    const prevMonthDate = new Date(currentYear, currentMonthNum - 2, 1);
-    const prevMonthKey = prevMonthDate.toISOString().slice(0, 7);
+    const prevYear = currentMonthNum === 1 ? currentYear - 1 : currentYear;
+    const prevMonth = currentMonthNum === 1 ? 12 : currentMonthNum - 1;
+    const prevMonthKey = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
 
     // 1. Fetch all real orders
     const allOrders = await prisma.order.findMany({
@@ -355,8 +385,18 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
             orderNumber: true,
             totalPaise: true,
             placedAt: true,
+            deliveredAt: true,
             status: true,
             paymentMethod: true,
+            deliveryAddress: true,
+            delivery: {
+                select: {
+                    id: true,
+                    riderId: true,
+                    status: true,
+                    deliveredAt: true,
+                },
+            },
         },
         orderBy: { placedAt: 'desc' },
     });
@@ -364,19 +404,39 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
     // 2. Fetch all real deliveries
     const allDeliveries = await prisma.delivery.findMany({
         include: {
+            batch: { select: { id: true, riderId: true } },
             order: {
                 select: {
                     id: true,
                     orderNumber: true,
                     totalPaise: true,
                     paymentMethod: true,
+                    deliveryAddress: true,
                     placedAt: true,
+                    deliveredAt: true,
                     status: true,
                 },
             },
         },
         orderBy: { assignedAt: 'desc' },
     });
+
+    // Include delivered orders that don't have a Delivery row so totals stay accurate
+    const deliveryOrderIds = new Set(allDeliveries.map((d) => d.orderId));
+    const orphanDeliveredOrders = allOrders
+        .filter((o) => o.status === 'DELIVERED' && !deliveryOrderIds.has(o.id))
+        .map((o) => ({
+            id: `order-${o.id}`,
+            orderId: o.id,
+            riderId: '',
+            batch: null as { id: string; riderId: string } | null,
+            status: 'DELIVERED',
+            deliveredAt: o.deliveredAt || o.placedAt,
+            assignedAt: o.placedAt,
+            riderEarningPaise: 3000,
+            order: o,
+        }));
+    const allCompletedSource = [...allDeliveries, ...orphanDeliveredOrders];
 
     // 3. Fetch all riders
     const riders = await prisma.user.findMany({
@@ -390,15 +450,23 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
     // 4. Fetch all withdrawals
     const allWithdrawals = await prisma.withdrawalRequest.findMany({
         orderBy: { requestedAt: 'desc' },
-        include: { settlement: true },
+        include: {
+            settlement: true,
+            wallet: { select: { id: true, ownerType: true, userId: true } },
+        },
     });
 
-    // Helper to check if date falls in month
+    // Helper to check if date falls in month (IST)
     const isInMonth = (dateVal: any, monthKey: string) => {
-        if (!dateVal) return false;
-        const d = new Date(dateVal);
-        return d.toISOString().slice(0, 7) === monthKey;
+        const parts = getIstParts(dateVal);
+        return parts ? parts.monthKey === monthKey : false;
     };
+
+    const getDeliveryTimestamp = (d: any) =>
+        d.deliveredAt || d.order?.deliveredAt || d.assignedAt || d.order?.placedAt;
+
+    const getWithdrawalTimestamp = (w: any) =>
+        w.reviewedAt || w.settlement?.settledAt || w.requestedAt;
 
     // Calculate current month orders & revenue
     const currentOrders = allOrders.filter((o) => isInMonth(o.placedAt, currentMonthKey));
@@ -413,69 +481,153 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
     const revenueGrowth = lastMonthAmountReceived > 0 ? Number((((totalAmountReceived - lastMonthAmountReceived) / lastMonthAmountReceived) * 100).toFixed(2)) : 0;
 
     // Completed deliveries in current month
-    const currentCompletedDeliveries = allDeliveries.filter(
-        (d) => (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') && isInMonth(d.deliveredAt || d.assignedAt || d.order?.placedAt, currentMonthKey)
+    const currentCompletedDeliveries = allCompletedSource.filter(
+        (d) =>
+            (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') &&
+            isInMonth(getDeliveryTimestamp(d), currentMonthKey)
     );
 
-    const riderTotal = currentCompletedDeliveries.length * 30;
+    const riderTotal = currentCompletedDeliveries.reduce(
+        (sum, d) => sum + Number(d.riderEarningPaise ?? 3000) / 100,
+        0
+    );
 
+    const riderUserIds = new Set(riders.map((r) => r.id));
     const currentWithdrawals = allWithdrawals.filter(
-        (w) => w.status === 'PAID' && isInMonth(w.requestedAt, currentMonthKey)
+        (w) =>
+            w.status === 'PAID' &&
+            (w.wallet?.ownerType === 'RIDER' || (!w.wallet?.ownerType && riderUserIds.has(w.requestedById))) &&
+            isInMonth(getWithdrawalTimestamp(w), currentMonthKey)
     );
     const riderGiven = currentWithdrawals.reduce((sum, w) => sum + (Number(w.amountPaise || 0) / 100), 0);
     const riderDue = Math.max(0, riderTotal - riderGiven);
 
     // Build Rider Breakdown
+    const isViewingCurrentMonth = currentMonthKey === nowIst.monthKey;
     const ridersPayments = riders.map((r) => {
         const targetUserId = r.id;
-        const riderDeliveries = allDeliveries.filter(
-            (d) =>
-                (d.riderId === targetUserId) &&
-                (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') &&
-                isInMonth(d.deliveredAt || d.assignedAt || d.order?.placedAt, currentMonthKey)
+        const riderKeys = new Set<string>(
+            [r.id, r.riderProfile?.id].filter((v): v is string => Boolean(v))
         );
 
-        // Fallback: if deliveries were assigned via single rider, include them
-        const effectiveDeliveries = riderDeliveries.length > 0 ? riderDeliveries : (riders.length === 1 || r.phone === '9749315443' ? currentCompletedDeliveries : []);
-        const monthDeliveries = effectiveDeliveries.length;
-        const totalEarning = monthDeliveries * 30;
+        const riderDeliveries = allDeliveries.filter(
+            (d) =>
+                (riderKeys.has(d.riderId) || (d.batch?.riderId && riderKeys.has(d.batch.riderId))) &&
+                (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') &&
+                isInMonth(getDeliveryTimestamp(d), currentMonthKey)
+        );
 
+        // Fallback only when fleet has a single rider so orphan/unlinked deliveries still surface
+        let effectiveDeliveries: any[] = riderDeliveries;
+        if (riders.length === 1) {
+            if (riderDeliveries.length > 0) {
+                const seenIds = new Set(riderDeliveries.map((d) => d.orderId));
+                const extras = currentCompletedDeliveries.filter((d) => !seenIds.has(d.orderId));
+                effectiveDeliveries = [...riderDeliveries, ...extras];
+            } else {
+                effectiveDeliveries = currentCompletedDeliveries;
+            }
+        }
+
+        const monthDeliveries = effectiveDeliveries.length;
+        const totalEarning = effectiveDeliveries.reduce(
+            (sum, d) => sum + Number(d.riderEarningPaise ?? 3000) / 100,
+            0
+        );
+
+        const riderWallet = r.wallets?.find((w) => w.ownerType === 'RIDER');
         const riderWithdrawals = allWithdrawals.filter(
-            (w) => (w.requestedById === targetUserId || (r.phone === '9749315443' && w.requestedById)) && w.status === 'PAID' && isInMonth(w.requestedAt, currentMonthKey)
+            (w) =>
+                w.status === 'PAID' &&
+                (w.requestedById === targetUserId ||
+                    (riderWallet && w.walletId === riderWallet.id) ||
+                    w.wallet?.userId === targetUserId) &&
+                (!w.wallet?.ownerType || w.wallet.ownerType === 'RIDER') &&
+                isInMonth(getWithdrawalTimestamp(w), currentMonthKey)
         );
         const givenAmount = riderWithdrawals.reduce((sum, w) => sum + (Number(w.amountPaise || 0) / 100), 0);
 
-        // Wallet balance from database
-        const riderWallet = r.wallets?.find((w) => w.ownerType === 'RIDER');
-        const walletBalance = riderWallet ? Number(riderWallet.balancePaise) / 100 : Math.max(0, totalEarning - givenAmount);
-        const dueAmount = walletBalance;
+        // Wallet balance from database for active month; month delta for historical months
+        const walletBalance = riderWallet ? Math.max(0, Number(riderWallet.balancePaise) / 100) : null;
+        const dueAmount =
+            isViewingCurrentMonth && walletBalance !== null
+                ? walletBalance
+                : Math.max(0, totalEarning - givenAmount);
 
-        const status = dueAmount === 0 ? 'SETTLED' : (givenAmount > 0 ? 'PARTIALLY_PAID' : 'DUE');
+        const status =
+            totalEarning === 0 && dueAmount === 0
+                ? 'SETTLED'
+                : dueAmount === 0
+                  ? 'SETTLED'
+                  : givenAmount > 0
+                    ? 'PARTIALLY_PAID'
+                    : 'DUE';
 
-        // Group daily breakdown
+        // Group daily breakdown by IST calendar day
         const dailyMap = new Map<string, any>();
         effectiveDeliveries.forEach((d) => {
-            const dt = d.deliveredAt || d.assignedAt || d.order?.placedAt || new Date();
-            const dateStr = new Date(dt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-            if (!dailyMap.has(dateStr)) {
-                dailyMap.set(dateStr, {
-                    date: dateStr,
+            const dt = getDeliveryTimestamp(d) || new Date();
+            const parts = getIstParts(dt);
+            if (!parts) return;
+
+            if (!dailyMap.has(parts.dateKey)) {
+                dailyMap.set(parts.dateKey, {
+                    dateKey: parts.dateKey,
+                    date: parts.dateLabel,
                     deliveries: 0,
                     codCollected: 0,
                     dailyEarning: 0,
-                    status: givenAmount > 0 ? 'PAID' : 'DUE',
-                    ref: givenAmount > 0 ? 'NEFT-RECONCILED' : 'Pending',
+                    status: 'DUE',
+                    ref: 'Pending',
                 });
             }
-            const item = dailyMap.get(dateStr);
+            const item = dailyMap.get(parts.dateKey);
             item.deliveries += 1;
-            item.dailyEarning += 30;
-            if (d.order?.paymentMethod === 'COD') {
-                item.codCollected += (Number(d.order?.totalPaise || 0) / 100);
+            item.dailyEarning += Number(d.riderEarningPaise ?? 3000) / 100;
+
+            const orderPaymentMethod = String(
+                (d.order?.deliveryAddress as any)?.paymentMethod || d.order?.paymentMethod || 'COD'
+            )
+                .trim()
+                .toUpperCase();
+            if (orderPaymentMethod === 'COD') {
+                item.codCollected += Number(d.order?.totalPaise || 0) / 100;
             }
         });
 
-        const dailyBreakdown = Array.from(dailyMap.values());
+        // Allocate month payouts FIFO chronologically (oldest day first), then sort newest first for UI
+        const latestRef =
+            riderWithdrawals[0]?.settlement?.referenceNo ||
+            (riderWithdrawals[0]?.payoutDetails as any)?.referenceNo ||
+            'SETTLED';
+        let remainingPaid =
+            givenAmount > 0
+                ? givenAmount
+                : dueAmount === 0 && totalEarning > 0
+                  ? totalEarning
+                  : 0;
+
+        const chronologicalDays = Array.from(dailyMap.values()).sort((a, b) =>
+            a.dateKey.localeCompare(b.dateKey)
+        );
+        chronologicalDays.forEach((day) => {
+            if (remainingPaid >= day.dailyEarning && day.dailyEarning > 0) {
+                day.status = 'PAID';
+                day.ref = latestRef;
+                remainingPaid = Number((remainingPaid - day.dailyEarning).toFixed(2));
+            } else if (remainingPaid > 0) {
+                day.status = 'PARTIALLY_PAID';
+                day.ref = latestRef;
+                remainingPaid = 0;
+            } else {
+                day.status = 'DUE';
+                day.ref = 'Pending';
+            }
+        });
+
+        const dailyBreakdown = chronologicalDays
+            .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+            .map(({ dateKey: _dk, ...rest }) => rest);
 
         return {
             id: r.id,
@@ -494,7 +646,11 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
         };
     });
 
-    const monthLabel = new Date(currentYear, currentMonthNum - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const monthLabel = new Intl.DateTimeFormat('en-US', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+    }).format(new Date(Date.UTC(currentYear, currentMonthNum - 1, 15)));
 
     return serializeBigInts({
         selectedMonth: currentMonthKey,
