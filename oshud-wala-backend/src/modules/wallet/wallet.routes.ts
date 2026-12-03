@@ -13,6 +13,7 @@ router.post('/withdrawals', authorizeRoles('RIDER', 'PATIENT', 'PHARMACY'), vali
 router.get('/withdrawals', authorizeRoles('SUPER_ADMIN', 'RIDER', 'PATIENT', 'PHARMACY'), c.listWithdrawals);
 router.patch('/withdrawals/:id/review', authorizeRoles('SUPER_ADMIN'), validate(reviewWithdrawalSchema), c.reviewWithdrawal);
 router.get('/admin/overview', authorizeRoles('SUPER_ADMIN'), c.getAdminFinanceOverview);
+router.get('/admin/pharmacies', authorizeRoles('SUPER_ADMIN'), c.getAdminPharmacyWallets);
 router.post('/admin/disburse', authorizeRoles('SUPER_ADMIN'), c.adminDisburseToRider);
 
 export default router;

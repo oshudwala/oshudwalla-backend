@@ -31,5 +31,7 @@ export const reviewWithdrawal = async (id: string, body: any, actor: Actor) =>
 
 export const getAdminFinanceOverview = async (month?: string) => repo.getAdminFinanceOverview(month);
 
+export const getAdminPharmacyWallets = async () => repo.getAdminPharmacyWallets();
+
 export const adminDisburseToRider = async (body: any, actor: Actor) =>
     repo.adminDisburseToRiderTx(body.riderId, Number(body.amount), actor, body.note);

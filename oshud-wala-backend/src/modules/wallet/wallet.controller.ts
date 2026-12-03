@@ -32,6 +32,11 @@ export const getAdminFinanceOverview = asyncHandler(async (req: AuthRequest, res
     res.status(200).json(new ApiResponse(200, data, 'Admin finance overview retrieved'));
 });
 
+export const getAdminPharmacyWallets = asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const data = await service.getAdminPharmacyWallets();
+    res.status(200).json(new ApiResponse(200, data, 'Admin pharmacy wallets retrieved'));
+});
+
 export const adminDisburseToRider = asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = await service.adminDisburseToRider(req.body, actorOf(req));
     res.status(200).json(new ApiResponse(200, data, 'Payment disbursed to rider successfully'));

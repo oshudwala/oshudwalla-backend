@@ -153,6 +153,13 @@ export const listWithdrawals = async (actor: Actor) => {
             settlement: true,
             wallet: {
                 include: {
+                    pharmacy: {
+                        select: {
+                            id: true,
+                            name: true,
+                            phone: true,
+                        },
+                    },
                     user: {
                         select: {
                             id: true,
@@ -179,6 +186,13 @@ export const listWithdrawals = async (actor: Actor) => {
                 settlement: true,
                 wallet: {
                     include: {
+                        pharmacy: {
+                            select: {
+                                id: true,
+                                name: true,
+                                phone: true,
+                            },
+                        },
                         user: {
                             select: {
                                 id: true,
@@ -199,7 +213,104 @@ export const listWithdrawals = async (actor: Actor) => {
         });
     }
 
+    // Backfill pharmacy metadata for pharmacy wallets created via owner staff userId without wallet.pharmacyId
+    const unresolvedUserIds = Array.from(
+        new Set(
+            rows
+                .filter((w) => w.wallet?.ownerType === 'PHARMACY' && !w.wallet?.pharmacy && w.wallet?.userId)
+                .map((w) => w.wallet!.userId as string)
+        )
+    );
+    if (unresolvedUserIds.length > 0) {
+        const staffLinks = await prisma.pharmacyStaff.findMany({
+            where: { userId: { in: unresolvedUserIds }, isActive: true },
+            include: { pharmacy: { select: { id: true, name: true, phone: true } } },
+        });
+        const pharmacyByUserId = new Map(staffLinks.map((s) => [s.userId, s.pharmacy]));
+        rows.forEach((w: any) => {
+            if (w.wallet?.ownerType === 'PHARMACY' && !w.wallet?.pharmacy && w.wallet?.userId) {
+                const resolved = pharmacyByUserId.get(w.wallet.userId);
+                if (resolved) {
+                    w.wallet.pharmacyId = w.wallet.pharmacyId || resolved.id;
+                    w.wallet.pharmacy = resolved;
+                }
+            }
+        });
+    }
+
     return serializeBigInts(rows);
+};
+
+export const getAdminPharmacyWallets = async () => {
+    const [pharmacies, pharmacyWallets, pharmacyWithdrawals] = await Promise.all([
+        prisma.pharmacy.findMany({
+            where: { deletedAt: null },
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
+            include: {
+                staff: {
+                    where: { isActive: true },
+                    select: { userId: true, staffRole: true },
+                },
+                wallet: true,
+            },
+        }),
+        prisma.wallet.findMany({
+            where: { ownerType: 'PHARMACY' },
+        }),
+        prisma.withdrawalRequest.findMany({
+            where: { wallet: { ownerType: 'PHARMACY' } },
+            select: { walletId: true, status: true, amountPaise: true },
+        }),
+    ]);
+
+    const withdrawalsByWallet = new Map<string, { paidPaise: bigint; pendingPaise: bigint }>();
+    pharmacyWithdrawals.forEach((wd) => {
+        const curr = withdrawalsByWallet.get(wd.walletId) || { paidPaise: BigInt(0), pendingPaise: BigInt(0) };
+        if (wd.status === 'PAID') {
+            curr.paidPaise += wd.amountPaise;
+        } else if (wd.status === 'REQUESTED' || wd.status === 'APPROVED') {
+            curr.pendingPaise += wd.amountPaise;
+        }
+        withdrawalsByWallet.set(wd.walletId, curr);
+    });
+
+    const result = pharmacies.map((p) => {
+        const staffUserIds = p.staff.map((s) => s.userId);
+        const matchedWallet =
+            p.wallet ||
+            pharmacyWallets.find(
+                (w) =>
+                    w.pharmacyId === p.id ||
+                    w.ownerKey === `PHARMACY:${p.id}` ||
+                    (w.userId && staffUserIds.includes(w.userId)) ||
+                    staffUserIds.some((uid) => w.ownerKey === `PHARMACY:${uid}`)
+            ) ||
+            null;
+
+        const wdTotals = matchedWallet ? withdrawalsByWallet.get(matchedWallet.id) : null;
+        const availableBalancePaise = matchedWallet ? matchedWallet.balancePaise : BigInt(0);
+        const heldBalancePaise = matchedWallet ? matchedWallet.heldPaise : BigInt(0);
+        const totalWithdrawnPaise = wdTotals ? wdTotals.paidPaise : BigInt(0);
+        const pendingWithdrawalPaise = wdTotals ? wdTotals.pendingPaise : BigInt(0);
+
+        return {
+            pharmacyId: p.id,
+            pharmacyName: p.name,
+            walletId: matchedWallet?.id || null,
+            ownerKey: matchedWallet?.ownerKey || null,
+            staffUserIds,
+            availableBalancePaise,
+            availableBalance: Number(availableBalancePaise) / 100,
+            heldBalancePaise,
+            heldBalance: Number(heldBalancePaise) / 100,
+            totalWithdrawnPaise,
+            totalWithdrawn: Number(totalWithdrawnPaise) / 100,
+            pendingWithdrawalPaise,
+            pendingWithdrawal: Number(pendingWithdrawalPaise) / 100,
+        };
+    });
+
+    return serializeBigInts(result);
 };
 
 export const reviewWithdrawalTx = (
