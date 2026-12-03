@@ -128,6 +128,15 @@ export const generateInvoicePdf = (order: any, res: Response) => {
         currentY += 15;
     }
 
+    const coinDiscountPaise = Number(order.coinDiscountPaise || 0);
+    const coinsUsed = Number(order.coinsUsed || coinDiscountPaise || 0);
+    if (coinDiscountPaise > 0) {
+        doc.fillColor('#059669').font('Helvetica-Bold')
+            .text(`Oshud Coins (${coinsUsed} Coins):`, summaryX, currentY)
+            .text(`-Rs. ${(coinDiscountPaise / 100).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+        currentY += 15;
+    }
+
     doc.fillColor('#374151').font('Helvetica')
         .text('Package Fee:', summaryX, currentY)
         .text(packagingRs, 470, currentY, { width: 75, align: 'right' });

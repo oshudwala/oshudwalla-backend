@@ -357,7 +357,20 @@ export const listRiderDeliveries = async (riderId: string, actor?: Actor) => {
         });
     }
 
-    return deliveries;
+    return deliveries.map((d: any) => {
+        const effectivePaymentMethod =
+            (d.order?.deliveryAddress as any)?.paymentMethod || d.order?.paymentMethod || 'COD';
+        return {
+            ...d,
+            paymentMethod: effectivePaymentMethod,
+            order: d.order
+                ? {
+                      ...d.order,
+                      paymentMethod: effectivePaymentMethod,
+                  }
+                : d.order,
+        };
+    });
 };
 
 export const getOrderPickupQr = async (orderId: string, actor: Actor) => {
