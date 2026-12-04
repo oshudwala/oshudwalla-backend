@@ -3,6 +3,19 @@ import { z } from 'zod';
 const lat = z.number().min(-90).max(90);
 const lng = z.number().min(-180).max(180);
 
+const optionalTrimmedString = (maxLen = 100) =>
+    z
+        .union([z.string(), z.null(), z.undefined()])
+        .transform((val) => {
+            if (val === undefined || val === null) return val;
+            const trimmed = String(val).trim();
+            return trimmed.length > 0 ? trimmed : null;
+        })
+        .refine((val) => val === undefined || val === null || val.length <= maxLen, {
+            message: `Must be at most ${maxLen} characters`,
+        })
+        .optional();
+
 export const createPharmacySchema = z.object({
     body: z.object({
         name: z.string().trim().min(2, "Pharmacy name is required"),
@@ -15,6 +28,10 @@ export const createPharmacySchema = z.object({
         locationId: z.string().uuid("Valid locationId is required"),
         line1: z.string().trim().min(2, "Street address is required"),
         line2: z.string().trim().optional().nullable(),
+        licenseNumber: optionalTrimmedString(100),
+        gstin: optionalTrimmedString(30),
+        pharmacyCode: optionalTrimmedString(60),
+        pharmacyId: optionalTrimmedString(60),
         latitude: lat.optional().nullable(),
         longitude: lng.optional().nullable(),
         isPrimary: z.boolean().optional(),
@@ -42,7 +59,10 @@ export const updatePharmacySchema = z.object({
         city: z.string().trim().max(100).optional(),
         state: z.string().trim().max(100).optional(),
         pincode: z.string().trim().regex(/^[0-9]{6}$/, "Pincode must be 6 digits").optional(),
-        licenseNumber: z.string().trim().max(100).optional().nullable(),
+        licenseNumber: optionalTrimmedString(100),
+        gstin: optionalTrimmedString(30),
+        pharmacyCode: optionalTrimmedString(60),
+        pharmacyId: optionalTrimmedString(60),
         logoUrl: z.string().optional().nullable(),
         hasClinicService: z.boolean().optional(),
         hasMedicineService: z.boolean().optional(),

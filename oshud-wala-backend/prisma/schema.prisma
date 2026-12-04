@@ -559,6 +559,8 @@ model Pharmacy {
   legalName     String?
   businessRegNo String?      @unique
   licenseNumber String?
+  gstin         String?
+  pharmacyCode  String?
   phone         String
   email         String?
   website       String?

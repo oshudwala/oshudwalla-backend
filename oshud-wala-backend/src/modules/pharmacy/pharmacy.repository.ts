@@ -6,6 +6,41 @@ const locationSelect = { select: { id: true, city: true, area: true, state: true
 
 type Actor = { id: string; role: RoleName };
 
+export const savePharmacyRegFieldsTx = async (
+    tx: any,
+    pharmacyId: string,
+    fields: { gstin?: string | null; pharmacyCode?: string | null }
+) => {
+    if (fields.gstin !== undefined && fields.pharmacyCode !== undefined) {
+        await tx.$executeRaw`UPDATE pharmacies SET gstin = ${fields.gstin}, "pharmacyCode" = ${fields.pharmacyCode} WHERE id = ${pharmacyId}::uuid`;
+    } else if (fields.gstin !== undefined) {
+        await tx.$executeRaw`UPDATE pharmacies SET gstin = ${fields.gstin} WHERE id = ${pharmacyId}::uuid`;
+    } else if (fields.pharmacyCode !== undefined) {
+        await tx.$executeRaw`UPDATE pharmacies SET "pharmacyCode" = ${fields.pharmacyCode} WHERE id = ${pharmacyId}::uuid`;
+    }
+};
+
+export const hydratePharmacyRegFields = async <T extends Record<string, any>>(pharmacies: T[]): Promise<T[]> => {
+    const ids = Array.from(new Set(pharmacies.map((p) => p?.id).filter((id): id is string => Boolean(id))));
+    if (ids.length === 0) return pharmacies;
+
+    const rows = await prisma.$queryRaw<Array<{ id: string; gstin: string | null; pharmacyCode: string | null }>>`
+        SELECT id::text AS id, gstin, "pharmacyCode"
+        FROM pharmacies
+        WHERE id::text = ANY(${ids})
+    `;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return pharmacies.map((p) => {
+        if (!p?.id) return p;
+        const extra = byId.get(p.id);
+        return {
+            ...p,
+            gstin: extra?.gstin ?? p.gstin ?? null,
+            pharmacyCode: extra?.pharmacyCode ?? p.pharmacyCode ?? null,
+        };
+    });
+};
+
 export const findLocationById = (id: string) => prisma.location.findUnique({ where: { id } });
 
 export const findRoleByName = (name: RoleName) => prisma.role.findUnique({ where: { name } });
@@ -47,6 +82,7 @@ export const createPharmacyWithOwner = (data: any, owner: any, actor: Actor) =>
                     state: data.state,
                     pincode: data.pincode,
                     locationId: data.locationId,
+                    licenseNumber: data.licenseNumber ?? null,
                     latitude: data.latitude ?? null,
                     longitude: data.longitude ?? null,
                     isPrimary: data.isPrimary ?? false,
@@ -62,6 +98,16 @@ export const createPharmacyWithOwner = (data: any, owner: any, actor: Actor) =>
                 include: { location: locationSelect },
             });
 
+            await savePharmacyRegFieldsTx(tx, pharmacy.id, {
+                gstin: data.gstin ?? null,
+                pharmacyCode: data.pharmacyCode ?? null,
+            });
+            const enrichedPharmacy = {
+                ...pharmacy,
+                gstin: data.gstin ?? null,
+                pharmacyCode: data.pharmacyCode ?? null,
+            };
+
             await tx.pharmacyStaff.create({
                 data: { userId: user.id, pharmacyId: pharmacy.id, staffRole: 'OWNER' },
             });
@@ -73,11 +119,11 @@ export const createPharmacyWithOwner = (data: any, owner: any, actor: Actor) =>
                     action: 'PHARMACY_CREATED',
                     entityType: 'Pharmacy',
                     entityId: pharmacy.id,
-                    after: { ...pharmacy, ownerUserId: user.id } as any,
+                    after: { ...enrichedPharmacy, ownerUserId: user.id } as any,
                 },
             });
 
-            return { pharmacy, owner: user };
+            return { pharmacy: enrichedPharmacy, owner: user };
         },
         { maxWait: 10000, timeout: 30000 }
     );
@@ -108,33 +154,47 @@ export const getPrimaryPharmacy = async () => {
         where: { isPrimary: true, status: 'ACTIVE' },
         include: { location: locationSelect }
     });
-    if (primary) return primary;
-    return await prisma.pharmacy.findFirst({
+    if (primary) {
+        const [hydrated] = await hydratePharmacyRegFields([primary]);
+        return hydrated;
+    }
+    const fallback = await prisma.pharmacy.findFirst({
         where: { status: 'ACTIVE', hasMedicineService: true },
         include: { location: locationSelect }
     });
+    if (!fallback) return null;
+    const [hydratedFallback] = await hydratePharmacyRegFields([fallback]);
+    return hydratedFallback;
 };
 
 export const getAllPharmacies = async () => {
-    return await prisma.pharmacy.findMany({
+    const rows = await prisma.pharmacy.findMany({
         orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
         include: { location: locationSelect }
     });
+    return await hydratePharmacyRegFields(rows);
 };
 
-export const findPharmaciesByStaffUser = (userId: string) =>
-    prisma.pharmacy.findMany({
+export const findPharmaciesByStaffUser = async (userId: string) => {
+    const rows = await prisma.pharmacy.findMany({
         where: { status: 'ACTIVE', staff: { some: { userId, isActive: true } } },
         orderBy: { createdAt: 'desc' },
         include: { location: locationSelect },
     });
+    return await hydratePharmacyRegFields(rows);
+};
 
 // ---------------- Step 3B-2: profile update ----------------
 
-export const findPharmacyById = (id: string) => prisma.pharmacy.findUnique({ where: { id } });
+export const findPharmacyById = async (id: string) => {
+    const row = await prisma.pharmacy.findUnique({ where: { id } });
+    if (!row) return null;
+    const [hydrated] = await hydratePharmacyRegFields([row]);
+    return hydrated;
+};
 
-export const findPharmacyWithDoctorsById = (id: string) =>
-    prisma.pharmacy.findUnique({
+export const findPharmacyWithDoctorsById = async (id: string) => {
+    const row = await prisma.pharmacy.findUnique({
         where: { id },
         include: {
             location: locationSelect,
@@ -154,14 +214,39 @@ export const findPharmacyWithDoctorsById = (id: string) =>
             },
         },
     });
+    if (!row) return null;
+    const [hydrated] = await hydratePharmacyRegFields([row]);
+    return hydrated;
+};
 
 export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
     prisma.pharmacyStaff.findFirst({ where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true } });
 
-export const updatePharmacyWithAudit = (id: string, before: any, data: any, actor: Actor, action = 'PHARMACY_UPDATED', ownerUserId?: string) =>
+export const updatePharmacyWithAudit = (
+    id: string,
+    before: any,
+    data: any,
+    actor: Actor,
+    action = 'PHARMACY_UPDATED',
+    ownerUserId?: string,
+    regFields?: { gstin?: string | null; pharmacyCode?: string | null }
+) =>
     prisma.$transaction(
         async (tx) => {
-            const updated = await tx.pharmacy.update({ where: { id }, data, include: { location: locationSelect } });
+            const updatedBase =
+                Object.keys(data).length > 0
+                    ? await tx.pharmacy.update({ where: { id }, data, include: { location: locationSelect } })
+                    : await tx.pharmacy.findUniqueOrThrow({ where: { id }, include: { location: locationSelect } });
+
+            if (regFields && (regFields.gstin !== undefined || regFields.pharmacyCode !== undefined)) {
+                await savePharmacyRegFieldsTx(tx, id, regFields);
+            }
+
+            const updated = {
+                ...updatedBase,
+                gstin: regFields?.gstin !== undefined ? regFields.gstin : (before?.gstin ?? null),
+                pharmacyCode: regFields?.pharmacyCode !== undefined ? regFields.pharmacyCode : (before?.pharmacyCode ?? null),
+            };
 
             if (ownerUserId) {
                 const userUpdate: any = {};

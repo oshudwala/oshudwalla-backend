@@ -5,6 +5,17 @@ import { ApiError } from '../../utils/apiError';
 import { calculateOrderBill, calcPlatformFeePaise } from '../billing/billing.service';
 import { decryptOtp } from '../delivery/delivery.crypto';
 import { processFirstOrderReferralAndBonusTx } from '../referral/referral.repository';
+import { hydratePharmacyRegFields } from '../pharmacy/pharmacy.repository';
+
+const hydrateOrderPharmacies = async (orders: any[]) => {
+    const pharms = orders.map((o) => o?.pharmacy).filter(Boolean);
+    if (pharms.length === 0) return orders;
+    const hydrated = await hydratePharmacyRegFields(pharms);
+    const byId = new Map(hydrated.map((p: any) => [p.id, p]));
+    return orders.map((o) =>
+        o?.pharmacy?.id ? { ...o, pharmacy: byId.get(o.pharmacy.id) || o.pharmacy } : o
+    );
+};
 
 const isUuid = (val: any): boolean =>
     typeof val === 'string' &&
@@ -27,8 +38,8 @@ export const findOrderById = (id: string) =>
         include: { items: true },
     });
 
-export const findOrderWithDetails = (id: string) =>
-    prisma.order.findFirst({
+export const findOrderWithDetails = async (id: string) => {
+    const order = await prisma.order.findFirst({
         where: isUuid(id) ? { OR: [{ id }, { orderNumber: id }] } : { orderNumber: id },
         include: {
             items: { include: { product: true } },
@@ -48,6 +59,10 @@ export const findOrderWithDetails = (id: string) =>
             },
         },
     });
+    if (!order) return null;
+    const [hydrated] = await hydrateOrderPharmacies([order]);
+    return hydrated;
+};
 
 export const placeOrderFromCartTx = (
     patientId: string,
@@ -535,6 +550,33 @@ export const formatSingleOrder = (o: any) => {
           }
         : null;
 
+    const GENERIC_CUSTOMER_NAMES = new Set([
+        'customer',
+        'walk-in customer',
+        'walk in customer',
+        'patient',
+        'registered patient',
+        'not specified',
+    ]);
+    const pickCustomerName = (...candidates: Array<any>) => {
+        for (const raw of candidates) {
+            const val = typeof raw === 'string' ? raw.trim() : '';
+            if (val && !GENERIC_CUSTOMER_NAMES.has(val.toLowerCase())) {
+                return val;
+            }
+        }
+        return 'Customer';
+    };
+    const pickCustomerPhone = (...candidates: Array<any>) => {
+        for (const raw of candidates) {
+            const val = typeof raw === 'string' ? raw.trim() : '';
+            if (val && val.toLowerCase() !== 'not specified') {
+                return val;
+            }
+        }
+        return '';
+    };
+
     const STATUS_RANK: Record<string, number> = {
         PENDING_PHARMACY_REVIEW: 1,
         AWAITING_CUSTOMER_CONFIRMATION: 1,
@@ -581,8 +623,20 @@ export const formatSingleOrder = (o: any) => {
         paymentMethod: (addr as any)?.paymentMethod || o.paymentMethod || 'COD',
         paymentStatus: o.paymentStatus,
         deliveryOtp: otp,
-        customerName: addr.fullName || o.patient?.fullName || 'Customer',
-        customerPhone: addr.phone || o.patient?.phone || '',
+        customerName: pickCustomerName(
+            addr.fullName,
+            o.patient?.fullName,
+            o.prescription?.patient?.fullName
+        ),
+        customerPhone: pickCustomerPhone(
+            addr.phone,
+            o.patient?.phone,
+            o.prescription?.patient?.phone
+        ),
+        patient: o.patient || null,
+        prescriptionId: o.prescriptionId || o.prescription?.id || null,
+        prescription: o.prescription || null,
+        hasPrescription: Boolean(o.prescriptionId || o.prescription || (o.items || []).some((it: any) => it.requiresPrescription || it.product?.requiresPrescription)),
         address:
             [addr.line1, addr.area, addr.city, addr.pincode].filter(Boolean).join(', ') ||
             addr.line1 ||
@@ -597,6 +651,9 @@ export const formatSingleOrder = (o: any) => {
             'Dispensary Hub',
         pharmacyPhone: o.pharmacy?.phone || '',
         pharmacyEmail: o.pharmacy?.email || '',
+        pharmacyGstin: (o.pharmacy as any)?.gstin || '',
+        pharmacyCode: (o.pharmacy as any)?.pharmacyCode || '',
+        pharmacyLicense: (o.pharmacy as any)?.licenseNumber || '',
         rider: assignedRider,
         assignedRider,
         items: (o.items || []).map((it: any) => {
@@ -717,8 +774,14 @@ export const listPatientOrders = async (patientId: string) => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
-            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
+            prescription: {
+                include: {
+                    files: true,
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
             delivery: {
                 include: {
                     rider: { select: { id: true, fullName: true, phone: true } },
@@ -732,7 +795,8 @@ export const listPatientOrders = async (patientId: string) => {
         },
     });
 
-    return orders.map(formatSingleOrder);
+    const hydratedOrders = await hydrateOrderPharmacies(orders);
+    return hydratedOrders.map(formatSingleOrder);
 };
 
 export const listOrdersByPatient = listPatientOrders;
@@ -743,8 +807,14 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
-            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
+            prescription: {
+                include: {
+                    files: true,
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
             delivery: {
                 include: {
                     rider: { select: { id: true, fullName: true, phone: true } },
@@ -758,7 +828,8 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
             },
         },
     });
-    return orders.map(formatSingleOrder);
+    const hydratedOrders = await hydrateOrderPharmacies(orders);
+    return hydratedOrders.map(formatSingleOrder);
 };
 
 export const listAllOrders = async () => {
@@ -766,8 +837,14 @@ export const listAllOrders = async () => {
         orderBy: { placedAt: 'desc' },
         include: {
             items: { include: { product: true } },
-            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+            pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
             patient: { select: { id: true, fullName: true, phone: true } },
+            prescription: {
+                include: {
+                    files: true,
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
             delivery: {
                 include: {
                     rider: { select: { id: true, fullName: true, phone: true } },
@@ -781,7 +858,8 @@ export const listAllOrders = async () => {
             },
         },
     });
-    return orders.map(formatSingleOrder);
+    const hydratedOrders = await hydrateOrderPharmacies(orders);
+    return hydratedOrders.map(formatSingleOrder);
 };
 
 export const createWalkInOrderTx = (body: any, actor: Actor) =>
@@ -1079,7 +1157,7 @@ export const verifyOrderPrescriptionTx = async (orderId: string, actor: Actor) =
                 include: {
                     items: { include: { product: true } },
                     prescription: true,
-                    pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true } },
+                    pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
                     patient: { select: { id: true, fullName: true, phone: true } },
                     delivery: {
                         include: {

@@ -23,20 +23,31 @@ export const generateInvoicePdf = (order: any, res: Response) => {
 
     // --- Bill To & Dispensed By Boxes ---
     const topBoxY = 120;
+    const pharmacyName = order.pharmacy?.name ? String(order.pharmacy.name).trim() : '';
+    const pharmacyAddress = order.pharmacy?.line1
+        ? `${order.pharmacy.line1}${order.pharmacy.city ? `, ${order.pharmacy.city}` : ''}`
+        : '';
+    const pharmacyPhone = order.pharmacy?.phone ? String(order.pharmacy.phone).trim() : '';
+    const pharmacyLicense = order.pharmacy?.licenseNumber ? String(order.pharmacy.licenseNumber).trim() : '';
+    const pharmacyGstin = order.pharmacy?.gstin ? String(order.pharmacy.gstin).trim() : '';
+    const pharmacyCode = order.pharmacy?.pharmacyCode ? String(order.pharmacy.pharmacyCode).trim() : '';
+
     // Dispensed By (Pharmacy)
     doc.fillColor('#065f46').fontSize(11).font('Helvetica-Bold').text('DISPENSED BY (PHARMACY):', 40, topBoxY);
-    doc.fillColor('#111827').fontSize(10).font('Helvetica-Bold').text(order.pharmacy?.name || 'Primary Pharmacy Hub', 40, topBoxY + 16);
+    doc.fillColor('#111827').fontSize(10).font('Helvetica-Bold').text(pharmacyName, 40, topBoxY + 16);
     doc.fillColor('#4b5563').fontSize(9).font('Helvetica')
-        .text(order.pharmacy?.line1 ? `${order.pharmacy.line1}, ${order.pharmacy.city || 'Kolkata'}` : 'Authorized Medicine Fulfillment Centre', 40, topBoxY + 30)
-        .text(`Drug License: ${order.pharmacy?.licenseNumber || 'WB-DL-2024-9901'}`, 40, topBoxY + 42)
-        .text(`Contact: ${order.pharmacy?.phone || '+91 98000 00000'}`, 40, topBoxY + 54);
+        .text(pharmacyAddress, 40, topBoxY + 30)
+        .text(`Pharmacy ID: ${pharmacyCode}`, 40, topBoxY + 42)
+        .text(`GSTIN: ${pharmacyGstin}`, 40, topBoxY + 54)
+        .text(`Drug License: ${pharmacyLicense}`, 40, topBoxY + 66)
+        .text(`Contact: ${pharmacyPhone}`, 40, topBoxY + 78);
 
     // Bill To (Patient)
     const deliv = order.deliveryAddress || {};
-    const patientName = deliv.fullName || order.patient?.fullName || 'Walk-in / App Patient';
-    const patientPhone = deliv.phone || order.patient?.phone || '9876543210';
-    const patientAddress = deliv.line1 || deliv.address || 'Direct Patient Handover';
-    const areaPincode = `${deliv.area ? deliv.area + ', ' : ''}${deliv.city || 'Kolkata'} ${deliv.pincode ? '- ' + deliv.pincode : ''}`;
+    const patientName = deliv.fullName || order.patient?.fullName || '';
+    const patientPhone = deliv.phone || order.patient?.phone || '';
+    const patientAddress = deliv.line1 || deliv.address || '';
+    const areaPincode = [deliv.area, [deliv.city, deliv.pincode].filter(Boolean).join(' - ')].filter(Boolean).join(', ');
 
     doc.fillColor('#065f46').fontSize(11).font('Helvetica-Bold').text('PATIENT / BILL TO:', 320, topBoxY);
     doc.fillColor('#111827').fontSize(10).font('Helvetica-Bold').text(patientName, 320, topBoxY + 16);
@@ -45,10 +56,10 @@ export const generateInvoicePdf = (order: any, res: Response) => {
         .text(patientAddress, 320, topBoxY + 42, { width: 230 })
         .text(areaPincode, 320, topBoxY + 56);
 
-    doc.moveTo(40, 195).lineTo(555, 195).strokeColor('#e5e7eb').lineWidth(1).stroke();
+    doc.moveTo(40, 214).lineTo(555, 214).strokeColor('#e5e7eb').lineWidth(1).stroke();
 
     // --- Items Table Header ---
-    const tableHeaderY = 205;
+    const tableHeaderY = 224;
     doc.rect(40, tableHeaderY, 515, 22).fill('#f0fdf4');
     doc.fillColor('#065f46').fontSize(9).font('Helvetica-Bold')
         .text('SL', 50, tableHeaderY + 6)

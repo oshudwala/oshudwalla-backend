@@ -29,6 +29,12 @@ export const addPharmacy = async (actor: Actor, data: any) => {
         const passwordHash = await bcrypt.hash(data.ownerPassword, 10);
 
         // 5. One transaction creates owner, pharmacy, link and audit log
+        const rawGstin = data.gstin ? String(data.gstin).trim().toUpperCase() : null;
+        const rawPharmacyCode = (data.pharmacyCode ?? data.pharmacyId)
+            ? String(data.pharmacyCode ?? data.pharmacyId).trim()
+            : null;
+        const rawLicense = data.licenseNumber ? String(data.licenseNumber).trim() : null;
+
         const result = await pharmacyRepo.createPharmacyWithOwner(
             {
                 name: String(data.name).trim(),
@@ -42,6 +48,9 @@ export const addPharmacy = async (actor: Actor, data: any) => {
                 state: loc.state,
                 pincode: loc.pincode,
                 locationId: loc.id,
+                licenseNumber: rawLicense,
+                gstin: rawGstin,
+                pharmacyCode: rawPharmacyCode,
                 latitude: data.latitude ?? null,
                 longitude: data.longitude ?? null,
                 isPrimary: data.isPrimary ?? false,
@@ -116,7 +125,13 @@ export const updatePharmacy = async (id: string, body: any, actor: Actor) => {
     if (body.city !== undefined) data.city = String(body.city).trim();
     if (body.state !== undefined) data.state = String(body.state).trim();
     if (body.pincode !== undefined) data.pincode = String(body.pincode).trim();
+    const regFields: { gstin?: string | null; pharmacyCode?: string | null } = {};
     if (body.licenseNumber !== undefined) data.licenseNumber = body.licenseNumber ? String(body.licenseNumber).trim() : null;
+    if (body.gstin !== undefined) regFields.gstin = body.gstin ? String(body.gstin).trim().toUpperCase() : null;
+    if (body.pharmacyCode !== undefined || body.pharmacyId !== undefined) {
+        const nextCode = body.pharmacyCode !== undefined ? body.pharmacyCode : body.pharmacyId;
+        regFields.pharmacyCode = nextCode ? String(nextCode).trim() : null;
+    }
     if (body.logoUrl !== undefined) data.logoUrl = body.logoUrl ? String(body.logoUrl).trim() : null;
     if (body.hasClinicService !== undefined) data.hasClinicService = Boolean(body.hasClinicService);
     if (body.hasMedicineService !== undefined) data.hasMedicineService = Boolean(body.hasMedicineService);
@@ -149,7 +164,7 @@ export const updatePharmacy = async (id: string, body: any, actor: Actor) => {
     }
 
     try {
-        return await pharmacyRepo.updatePharmacyWithAudit(id, existing, data, actor, 'PHARMACY_UPDATED', ownerUserId);
+        return await pharmacyRepo.updatePharmacyWithAudit(id, existing, data, actor, 'PHARMACY_UPDATED', ownerUserId, regFields);
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Update pharmacy error:', error);
