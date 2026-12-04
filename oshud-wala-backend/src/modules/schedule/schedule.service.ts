@@ -59,6 +59,22 @@ export const createSchedule = async (body: any, actor: Actor) => {
         validTo,
     });
 
+    // Strict same-clinic duplicate/overlap check
+    const { prisma } = await import("../../config/prisma");
+    const existingOverlap = await prisma.doctorSchedule.findFirst({
+        where: {
+            pharmacyDoctorId: body.pharmacyDoctorId,
+            isActive: true,
+            dayOfWeek,
+            ...(recurrenceType === "SPECIFIC_DATE" && specificDate ? { specificDate } : {}),
+            startMinute: { lt: body.endMinute },
+            endMinute: { gt: body.startMinute },
+        },
+    });
+    if (existingOverlap) {
+        throw new ApiError(409, "This doctor already has a schedule overlapping this time slot.");
+    }
+
     return await repo.createScheduleWithAudit(
         {
             pharmacyDoctorId: body.pharmacyDoctorId,
