@@ -201,7 +201,7 @@ export const updateAppointmentStatus = async (
 
     // Send real-time queue notifications based on status transition
     if (status === 'CHECKED_IN') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_CHECKED_IN',
             title: `Checked In — Token #${appointment.tokenNumber}`,
             body: `You are checked in for your appointment. Please wait for your turn.`,
@@ -209,7 +209,7 @@ export const updateAppointmentStatus = async (
         });
     } else if (status === 'IN_CONSULTATION') {
         // 1. Notify the called patient
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_YOUR_TURN',
             title: `It's Your Turn! — Token #${appointment.tokenNumber}`,
             body: `Token #${appointment.tokenNumber} is now being called. Please proceed to the doctor's cabin.`,
@@ -227,7 +227,7 @@ export const updateAppointmentStatus = async (
             );
             const nextFull = nextWaiting ? await repo.findAppointmentById(nextWaiting.id) : null;
             if (nextWaiting && nextFull?.patientId) {
-                await safeNotify(nextFull.patientId, {
+                void safeNotify(nextFull.patientId, {
                     eventType: 'QUEUE_UP_NEXT',
                     title: `Get Ready! You're Next — Token #${nextWaiting.tokenNumber}`,
                     body: `Currently serving Token #${appointment.tokenNumber}. Please be ready near the consultation room.`,
@@ -243,14 +243,14 @@ export const updateAppointmentStatus = async (
             console.warn('[Next-In-Queue Notification Warning]:', (err as any)?.message || err);
         }
     } else if (status === 'COMPLETED') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'APPOINTMENT_COMPLETED',
             title: `Consultation Completed — Token #${appointment.tokenNumber}`,
             body: `Your consultation for Token #${appointment.tokenNumber} is complete. Get well soon!`,
             data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
         });
     } else if (status === 'NO_SHOW') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_SKIPPED',
             title: `Token #${appointment.tokenNumber} Skipped`,
             body: `You were marked as No-Show for Token #${appointment.tokenNumber}. Please contact the reception desk.`,
