@@ -17,6 +17,8 @@ router.use(authenticate);
 
 // Patient booking & own list
 router.post('/', authorizeRoles('PATIENT'), validate(bookAppointmentSchema), c.bookAppointment);
+router.get('/walk-in/lookup', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), c.walkInLookup);
+router.post('/walk-in/book', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), c.walkInBook);
 router.get('/my', authorizeRoles('PATIENT'), c.getMyAppointments);
 
 // Live queue (all authenticated users can view; clinic staff/doctor/admin can pause/close)

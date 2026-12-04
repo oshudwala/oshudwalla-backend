@@ -331,3 +331,89 @@ export const startChamberSession = async (
         message: `Chamber started and ${appointments.length} patients notified`,
     };
 };
+
+
+export const lookupWalkInPatient = async (phoneRaw: string) => {
+    const phone = String(phoneRaw || "").replace(/\D/g, "").slice(-10);
+    if (phone.length < 10) return { found: false, patient: null };
+    const { prisma } = await import("../../config/prisma");
+    const user = await prisma.user.findFirst({
+        where: { phone: { endsWith: phone } },
+        select: { id: true, fullName: true, phone: true, email: true },
+    });
+    return { found: Boolean(user), patient: user || null };
+};
+
+export const fastWalkInBook = async (
+    body: {
+        pharmacyDoctorId: string;
+        phone: string;
+        fullName: string;
+        email?: string;
+        date?: string;
+        reason?: string;
+    },
+    actor: Actor
+) => {
+    await assertCanManageClinicQueue(body.pharmacyDoctorId, actor);
+    const { prisma } = await import("../../config/prisma");
+    const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
+    if (phone.length < 10) throw new ApiError(400, "Valid 10-digit phone number is required");
+    if (!body.fullName?.trim()) throw new ApiError(400, "Patient name is required");
+
+    // 1. Find existing patient or create fast
+    let patient = await prisma.user.findFirst({ where: { phone: { endsWith: phone } } });
+    if (!patient) {
+        const role = await prisma.role.findFirst({ where: { name: "PATIENT" } });
+        if (!role) throw new ApiError(500, "PATIENT role not configured");
+        const bcryptMod = await import("bcrypt");
+        const passwordHash = await bcryptMod.default.hash(phone, 8);
+        patient = await prisma.user.create({
+            data: {
+                fullName: body.fullName.trim(),
+                phone,
+                email: body.email?.trim() || null,
+                passwordHash,
+                roleId: role.id,
+                status: "ACTIVE",
+            },
+        });
+    }
+
+    // 2. Find or create an open slot for today/selected date
+    const dateStr = body.date || new Date().toISOString().slice(0, 10);
+    const targetDate = new Date(`${dateStr}T00:00:00.000Z`);
+
+    let slot = await prisma.appointmentSlot.findFirst({
+        where: {
+            pharmacyDoctorId: body.pharmacyDoctorId,
+            slotDate: targetDate,
+            status: "OPEN",
+        },
+        orderBy: { startMinute: "asc" },
+    });
+
+    if (!slot) {
+        slot = await prisma.appointmentSlot.create({
+            data: {
+                pharmacyDoctorId: body.pharmacyDoctorId,
+                slotDate: targetDate,
+                startMinute: 540,
+                endMinute: 1260,
+                capacity: 200,
+                bookedCount: 0,
+                status: "OPEN",
+            },
+        });
+    }
+
+    // 3. Book using existing serial-queue booking flow
+    return await bookAppointment(
+        {
+            pharmacyDoctorId: body.pharmacyDoctorId,
+            slotId: slot.id,
+            reason: body.reason || "Walk-in Consultation",
+        },
+        { id: patient.id, role: "PATIENT" as any }
+    );
+};
