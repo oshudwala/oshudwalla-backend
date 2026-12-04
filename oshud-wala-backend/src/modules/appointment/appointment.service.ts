@@ -193,7 +193,7 @@ export const updateAppointmentStatus = async (
 
     await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
 
-    if (appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED') {
+    if (appointment.status === 'CANCELLED') {
         throw new ApiError(400, `Appointment is already ${appointment.status}`);
     }
 
@@ -272,4 +272,62 @@ export const fetchLiveQueue = async (pharmacyDoctorId: string, date?: string) =>
 export const setQueueStatus = async (pharmacyDoctorId: string, queueDate: string, status: QueueStatus, actor: Actor) => {
     await assertCanManageClinicQueue(pharmacyDoctorId, actor);
     return await repo.updateQueueStatusTx(pharmacyDoctorId, toUtcDate(queueDate), status, actor);
+};
+
+
+export const startChamberSession = async (
+    pharmacyDoctorId: string,
+    dateStr: string | undefined,
+    actor: Actor
+) => {
+    await assertCanManageClinicQueue(pharmacyDoctorId, actor);
+    const targetDateStr = dateStr || new Date().toISOString().slice(0, 10);
+    const targetDate = new Date(`${targetDateStr}T00:00:00.000Z`);
+
+    const { prisma } = await import("../../config/prisma");
+    const pdInfo = await prisma.pharmacyDoctor.findUnique({
+        where: { id: pharmacyDoctorId },
+        include: {
+            doctor: { select: { fullName: true } },
+            pharmacy: { select: { name: true } },
+        },
+    });
+
+    const appointments = await prisma.appointment.findMany({
+        where: {
+            pharmacyDoctorId,
+            appointmentDate: targetDate,
+            status: { in: ["BOOKED", "CHECKED_IN"] },
+        },
+        orderBy: { tokenNumber: "asc" },
+    });
+
+    const docName = pdInfo?.doctor?.fullName || "Doctor";
+    const clinicName = pdInfo?.pharmacy?.name || "Clinic";
+
+    // Non-blocking broadcast to all waiting patients
+    for (const appt of appointments) {
+        void safeNotify(appt.patientId, {
+            eventType: "CHAMBER_STARTED",
+            title: `Dr. ${docName} Chamber Started!`,
+            body: `Dr. ${docName} has started the chamber at ${clinicName}. Please get ready — your serial token is #${appt.tokenNumber}.`,
+            priority: "HIGH",
+            data: {
+                appointmentId: appt.id,
+                pharmacyDoctorId,
+                tokenNumber: appt.tokenNumber,
+            },
+        });
+    }
+
+    emitQueueUpdate(pharmacyDoctorId, targetDate, "CHAMBER_STARTED", {
+        notifiedCount: appointments.length,
+    });
+
+    return {
+        pharmacyDoctorId,
+        date: targetDateStr,
+        notifiedCount: appointments.length,
+        message: `Chamber started and ${appointments.length} patients notified`,
+    };
 };
