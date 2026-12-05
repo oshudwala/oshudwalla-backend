@@ -817,9 +817,10 @@ export const findActiveCustomerDeliveryOtp = (orderId: string, customerId: strin
 
 export const creditPharmacyOrderEarningTx = async (
     tx: any,
-    order: { id: string; orderNumber?: string | null; pharmacyId: string; subtotalPaise: number; couponDiscountPaise?: number | null },
+    order: { id: string; orderNumber?: string | null; status?: string | null; pharmacyId: string; subtotalPaise: number; couponDiscountPaise?: number | null },
     actorId?: string | null
 ) => {
+    if (order.status && ['CANCELLED', 'REJECTED'].includes(order.status)) return null;
     const earningPaise = Math.max(0, Number(order.subtotalPaise || 0) - Number(order.couponDiscountPaise || 0));
     if (earningPaise <= 0) return null;
 
@@ -926,6 +927,9 @@ export const completeDeliveryWithOtpTx = (
                     },
                 });
                 if (!order) throw new ApiError(404, 'Delivery or Order not found');
+                if (['CANCELLED', 'REJECTED'].includes(order.status)) {
+                    throw new ApiError(400, 'This order has been cancelled and cannot be delivered.');
+                }
 
                 const orderOtp = (order.deliveryAddress as any)?.deliveryOtp;
                 const hashNum1 = parseInt(crypto.createHash('md5').update(order.id).digest('hex').slice(0, 4), 16);
@@ -994,6 +998,9 @@ export const completeDeliveryWithOtpTx = (
 
             if (delivery.status === 'DELIVERED') {
                 return { success: true, alreadyDelivered: true, orderId: delivery.orderId, status: 'DELIVERED' };
+            }
+            if (delivery.status === 'CANCELLED' || ['CANCELLED', 'REJECTED'].includes(delivery.order.status)) {
+                throw new ApiError(400, 'This order has been cancelled and cannot be delivered.');
             }
 
             const otpRecord = await tx.deliveryOtp.findFirst({

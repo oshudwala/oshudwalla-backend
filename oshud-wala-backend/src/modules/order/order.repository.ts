@@ -9,12 +9,44 @@ import { hydratePharmacyRegFields } from '../pharmacy/pharmacy.repository';
 
 const hydrateOrderPharmacies = async (orders: any[]) => {
     const pharms = orders.map((o) => o?.pharmacy).filter(Boolean);
-    if (pharms.length === 0) return orders;
-    const hydrated = await hydratePharmacyRegFields(pharms);
-    const byId = new Map(hydrated.map((p: any) => [p.id, p]));
-    return orders.map((o) =>
-        o?.pharmacy?.id ? { ...o, pharmacy: byId.get(o.pharmacy.id) || o.pharmacy } : o
+    let result = orders;
+    if (pharms.length > 0) {
+        const hydrated = await hydratePharmacyRegFields(pharms);
+        const byId = new Map(hydrated.map((p: any) => [p.id, p]));
+        result = orders.map((o) =>
+            o?.pharmacy?.id ? { ...o, pharmacy: byId.get(o.pharmacy.id) || o.pharmacy } : o
+        );
+    }
+
+    const cancelActorIds = Array.from(
+        new Set(
+            result
+                .filter((o) => o?.status === 'CANCELLED' && Array.isArray(o.history))
+                .map((o) => o.history.find((h: any) => h.toStatus === 'CANCELLED')?.actorId)
+                .filter((id): id is string => Boolean(id && isUuid(id)))
+        )
     );
+
+    if (cancelActorIds.length > 0) {
+        const users = await prisma.user.findMany({
+            where: { id: { in: cancelActorIds } },
+            select: { id: true, fullName: true, role: { select: { name: true } } },
+        });
+        const actorMap = new Map(users.map((u) => [u.id, u]));
+        result = result.map((o) => {
+            if (o?.status !== 'CANCELLED' || !Array.isArray(o.history)) return o;
+            const cancelEntry = o.history.find((h: any) => h.toStatus === 'CANCELLED');
+            const actorUser = cancelEntry?.actorId ? actorMap.get(cancelEntry.actorId) : null;
+            if (!cancelEntry && !actorUser) return o;
+            return {
+                ...o,
+                _cancelledByRole: cancelEntry?.actorRole || actorUser?.role?.name || null,
+                _cancelledByName: actorUser?.fullName || null,
+            };
+        });
+    }
+
+    return result;
 };
 
 const isUuid = (val: any): boolean =>
@@ -38,6 +70,30 @@ export const findOrderById = (id: string) =>
         include: { items: true },
     });
 
+export const findOrderForCancel = (id: string) =>
+    prisma.order.findFirst({
+        where: isUuid(id) ? { OR: [{ id }, { orderNumber: id }] } : { orderNumber: id },
+        select: {
+            id: true,
+            orderNumber: true,
+            patientId: true,
+            pharmacyId: true,
+            status: true,
+            subtotalPaise: true,
+            totalPaise: true,
+            coinsUsed: true,
+            coinDiscountPaise: true,
+            delivery: {
+                select: {
+                    id: true,
+                    riderId: true,
+                    status: true,
+                    batch: { select: { riderId: true } },
+                },
+            },
+        },
+    });
+
 export const findOrderWithDetails = async (id: string) => {
     const order = await prisma.order.findFirst({
         where: isUuid(id) ? { OR: [{ id }, { orderNumber: id }] } : { orderNumber: id },
@@ -54,6 +110,11 @@ export const findOrderWithDetails = async (id: string) => {
             },
             deliveryOtps: {
                 where: { status: 'ACTIVE' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
+            history: {
+                where: { toStatus: 'CANCELLED' },
                 orderBy: { createdAt: 'desc' },
                 take: 1,
             },
@@ -577,6 +638,7 @@ export const formatSingleOrder = (o: any) => {
         return '';
     };
 
+    const isCancelled = o.status === 'CANCELLED' || o.status === 'REJECTED';
     const STATUS_RANK: Record<string, number> = {
         PENDING_PHARMACY_REVIEW: 1,
         AWAITING_CUSTOMER_CONFIRMATION: 1,
@@ -588,14 +650,42 @@ export const formatSingleOrder = (o: any) => {
         SHIPPED: 5,
         OUT_FOR_DELIVERY: 5,
         DELIVERED: 6,
+        CANCELLED: 0,
+        REJECTED: 0,
     };
-    const rank = STATUS_RANK[o.status] || 1;
+    const rank = isCancelled ? 0 : (STATUS_RANK[o.status] || 1);
+
+    const cancelHistoryEntry = Array.isArray(o.history)
+        ? o.history.find((h: any) => h.toStatus === 'CANCELLED') || o.history[0]
+        : null;
+    const cancelledByRole =
+        o.status === 'CANCELLED'
+            ? o._cancelledByRole || cancelHistoryEntry?.actorRole || null
+            : null;
+    const cancelledByLabel =
+        cancelledByRole === 'RIDER'
+            ? 'Rider'
+            : cancelledByRole === 'PATIENT'
+              ? 'Patient'
+              : cancelledByRole === 'SUPER_ADMIN'
+                ? 'Admin'
+                : cancelledByRole === 'PHARMACY'
+                  ? 'Pharmacy'
+                  : o.status === 'CANCELLED'
+                    ? 'Patient'
+                    : null;
+    const cancelledByName = o.status === 'CANCELLED' ? o._cancelledByName || null : null;
 
     return {
         id: o.orderNumber || o.id,
         backendId: o.id,
         orderNumber: o.orderNumber,
         status: o.status,
+        cancelReason: o.cancelReason || cancelHistoryEntry?.reason || null,
+        cancelledAt: o.cancelledAt || cancelHistoryEntry?.createdAt || null,
+        cancelledByRole,
+        cancelledByLabel,
+        cancelledByName,
         placedAt: o.placedAt,
         createdAt: o.placedAt,
         total,
@@ -698,48 +788,71 @@ export const formatSingleOrder = (o: any) => {
                 image: it.product?.imageUrls?.[0] || null,
             };
         }),
-        timeline: [
-            {
-                status: o.prescriptionId
-                    ? 'Prescription Uploaded & Order Created'
-                    : 'Order Placed & Confirmed',
-                time: new Date(o.placedAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                }),
-                completed: rank >= 1,
-            },
-            {
-                status: 'Pharmacy Approved & Preparing',
-                time: rank >= 2 ? 'Completed' : 'In Review',
-                completed: rank >= 2,
-            },
-            {
-                status: 'Packed & Ready for Pickup',
-                time: rank >= 3 ? 'Packed' : 'Pending',
-                completed: rank >= 3,
-            },
-            {
-                status: 'Rider Assigned',
-                time:
-                    rank >= 4
-                        ? assignedRider?.name
-                            ? `Assigned: ${assignedRider.name}`
-                            : 'Assigned'
-                        : 'Pending',
-                completed: rank >= 4,
-            },
-            {
-                status: 'Picked Up & Out for Delivery',
-                time: rank >= 5 ? 'On the Way' : 'Pending',
-                completed: rank >= 5,
-            },
-            {
-                status: 'Delivered (OTP Verified)',
-                time: rank >= 6 ? 'Delivered' : 'Pending',
-                completed: rank >= 6,
-            },
-        ],
+        timeline: isCancelled
+            ? [
+                  {
+                      status: o.prescriptionId
+                          ? 'Prescription Uploaded & Order Created'
+                          : 'Order Placed & Confirmed',
+                      time: new Date(o.placedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                      }),
+                      completed: true,
+                  },
+                  {
+                      status: o.status === 'REJECTED' ? 'Order Rejected' : 'Order Cancelled',
+                      time: o.cancelledAt
+                          ? new Date(o.cancelledAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                            })
+                          : 'Cancelled',
+                      completed: true,
+                  },
+              ]
+            : [
+                  {
+                      status: o.prescriptionId
+                          ? 'Prescription Uploaded & Order Created'
+                          : 'Order Placed & Confirmed',
+                      time: new Date(o.placedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                      }),
+                      completed: rank >= 1,
+                  },
+                  {
+                      status: 'Pharmacy Approved & Preparing',
+                      time: rank >= 2 ? 'Completed' : 'In Review',
+                      completed: rank >= 2,
+                  },
+                  {
+                      status: 'Packed & Ready for Pickup',
+                      time: rank >= 3 ? 'Packed' : 'Pending',
+                      completed: rank >= 3,
+                  },
+                  {
+                      status: 'Rider Assigned',
+                      time:
+                          rank >= 4
+                              ? assignedRider?.name
+                                  ? `Assigned: ${assignedRider.name}`
+                                  : 'Assigned'
+                              : 'Pending',
+                      completed: rank >= 4,
+                  },
+                  {
+                      status: 'Picked Up & Out for Delivery',
+                      time: rank >= 5 ? 'On the Way' : 'Pending',
+                      completed: rank >= 5,
+                  },
+                  {
+                      status: 'Delivered (OTP Verified)',
+                      time: rank >= 6 ? 'Delivered' : 'Pending',
+                      completed: rank >= 6,
+                  },
+              ],
     };
 };
 
@@ -792,6 +905,11 @@ export const listPatientOrders = async (patientId: string) => {
                 orderBy: { createdAt: 'desc' },
                 take: 1,
             },
+            history: {
+                where: { toStatus: 'CANCELLED' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
         },
     });
 
@@ -826,6 +944,11 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
                 orderBy: { createdAt: 'desc' },
                 take: 1,
             },
+            history: {
+                where: { toStatus: 'CANCELLED' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
         },
     });
     const hydratedOrders = await hydrateOrderPharmacies(orders);
@@ -853,6 +976,11 @@ export const listAllOrders = async () => {
             },
             deliveryOtps: {
                 where: { status: 'ACTIVE' },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+            },
+            history: {
+                where: { toStatus: 'CANCELLED' },
                 orderBy: { createdAt: 'desc' },
                 take: 1,
             },
@@ -1085,8 +1213,111 @@ export const transitionOrderStatusTx = (
             const updated = await tx.order.update({
                 where: { id: order.id },
                 data,
-                include: { items: true },
             });
+
+            if (toStatus === 'CANCELLED') {
+                // Only run delivery/OTP/cash cleanup if order actually had delivery or was beyond ready
+                if (order.delivery || ['RIDER_ASSIGNED', 'PICKED_UP', 'SHIPPED', 'DELIVERY_FAILED'].includes(order.status)) {
+                    await tx.deliveryOtp.updateMany({
+                        where: { orderId: order.id, status: 'ACTIVE' },
+                        data: { status: 'SUPERSEDED' },
+                    });
+
+                    const existingDelivery = order.delivery || (await tx.delivery.findUnique({ where: { orderId: order.id } }));
+                    if (existingDelivery && existingDelivery.status !== 'DELIVERED' && existingDelivery.status !== 'CANCELLED') {
+                        await tx.delivery.update({
+                            where: { id: existingDelivery.id },
+                            data: { status: 'CANCELLED' },
+                        });
+                        await tx.deliveryStatusHistory.create({
+                            data: {
+                                deliveryId: existingDelivery.id,
+                                fromStatus: existingDelivery.status,
+                                toStatus: 'CANCELLED',
+                                riderId: existingDelivery.riderId,
+                                actorId: actor.id,
+                            },
+                        });
+                    }
+
+                    await tx.cashCollection.deleteMany({ where: { orderId: order.id } });
+                }
+
+                // Refund any Oshud Coins redeemed on this order (idempotent)
+                const redeemedCoins = Number(order.coinsUsed || order.coinDiscountPaise || 0);
+                if (redeemedCoins > 0 && order.patientId) {
+                    const coinAccount = await tx.coinAccount.upsert({
+                        where: { userId: order.patientId },
+                        create: { userId: order.patientId, balance: 0 },
+                        update: {},
+                    });
+                    const alreadyRefunded = await tx.coinTransaction.findFirst({
+                        where: {
+                            accountId: coinAccount.id,
+                            type: 'REFUNDED',
+                            referenceType: 'ORDER',
+                            referenceId: order.id,
+                        },
+                    });
+                    if (!alreadyRefunded) {
+                        const newBalance = coinAccount.balance + redeemedCoins;
+                        await tx.coinAccount.update({
+                            where: { id: coinAccount.id },
+                            data: { balance: newBalance },
+                        });
+                        await tx.coinTransaction.create({
+                            data: {
+                                accountId: coinAccount.id,
+                                type: 'REFUNDED',
+                                amount: redeemedCoins,
+                                balanceAfter: newBalance,
+                                referenceType: 'ORDER',
+                                referenceId: order.id,
+                            },
+                        });
+                    }
+                }
+
+                // Reverse above-299 order bonus only if order was eligible (>= Rs 299)
+                if (order.patientId && Math.max(order.subtotalPaise || 0, order.totalPaise || 0) >= 29900) {
+                    const bonusTx = await tx.coinTransaction.findFirst({
+                        where: {
+                            type: 'ADJUSTMENT',
+                            referenceType: 'ORDER_BONUS_ABOVE_299',
+                            referenceId: order.id,
+                        },
+                        include: { account: true },
+                    });
+                    if (bonusTx && bonusTx.amount > 0 && bonusTx.account) {
+                        const alreadyReversed = await tx.coinTransaction.findFirst({
+                            where: {
+                                accountId: bonusTx.accountId,
+                                type: 'ADJUSTMENT',
+                                referenceType: 'ORDER_CANCELLED_BONUS_REVERSAL',
+                                referenceId: order.id,
+                            },
+                        });
+                        if (!alreadyReversed) {
+                            const deduct = Math.min(bonusTx.account.balance, bonusTx.amount);
+                            const newBalance = bonusTx.account.balance - deduct;
+                            await tx.coinAccount.update({
+                                where: { id: bonusTx.accountId },
+                                data: { balance: newBalance },
+                            });
+                            await tx.coinTransaction.create({
+                                data: {
+                                    accountId: bonusTx.accountId,
+                                    type: 'ADJUSTMENT',
+                                    amount: -deduct,
+                                    balanceAfter: newBalance,
+                                    referenceType: 'ORDER_CANCELLED_BONUS_REVERSAL',
+                                    referenceId: order.id,
+                                },
+                            });
+                        }
+                    }
+                }
+            }
 
             await tx.orderStatusHistory.create({
                 data: {

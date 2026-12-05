@@ -65,6 +65,7 @@ export const getRiderCashSummary = async (riderId: string) => {
                       select: {
                           id: true,
                           orderNumber: true,
+                          status: true,
                           totalPaise: true,
                           paymentMethod: true,
                           deliveryAddress: true,
@@ -75,8 +76,9 @@ export const getRiderCashSummary = async (riderId: string) => {
           })
         : [];
     
-    // Strictly filter out any UPI/ONLINE orders: only true COD collections add to physical cash in hand
+    // Strictly filter out any UPI/ONLINE or CANCELLED/REJECTED orders: only true COD collections add to physical cash in hand
     const collections = rawCollections.filter((c) => {
+        if (['CANCELLED', 'REJECTED'].includes((c.order?.status || '').trim().toUpperCase())) return false;
         const addrMethod = ((c.order?.deliveryAddress as any)?.paymentMethod || '').trim().toUpperCase();
         if (addrMethod === 'UPI' || addrMethod === 'ONLINE') return false;
         const oMethod = (c.order?.paymentMethod || '').trim().toUpperCase();

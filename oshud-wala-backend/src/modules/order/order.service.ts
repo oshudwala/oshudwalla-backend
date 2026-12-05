@@ -256,27 +256,98 @@ export const cancelOrder = async (
     cancelReason: string | null,
     actor: Actor
 ) => {
-    const order = await orderRepo.findOrderById(orderId);
+    const order = await orderRepo.findOrderForCancel(orderId);
     if (!order) throw new ApiError(404, 'Order not found');
 
     if (actor.role === 'PATIENT' && order.patientId !== actor.id) {
         throw new ApiError(403, 'You can only cancel your own orders');
     }
 
-    if (['PICKED_UP', 'SHIPPED', 'DELIVERED', 'CANCELLED'].includes(order.status)) {
+    if (actor.role === 'RIDER') {
+        const riderProfile = await prisma.riderProfile.findFirst({
+            where: { OR: [{ userId: actor.id }, { id: actor.id }] },
+            select: { id: true, userId: true },
+        });
+        const riderMatchIds = new Set(
+            [actor.id, riderProfile?.userId, riderProfile?.id].filter(Boolean)
+        );
+        const deliveryRiderId = order.delivery?.riderId;
+        const batchRiderId = order.delivery?.batch?.riderId;
+        const isAssignedToRider =
+            (deliveryRiderId && riderMatchIds.has(deliveryRiderId)) ||
+            (batchRiderId && riderMatchIds.has(batchRiderId));
+
+        if (!isAssignedToRider) {
+            throw new ApiError(403, 'You can only cancel deliveries assigned to you');
+        }
+    }
+
+    if (['DELIVERED', 'CANCELLED', 'REJECTED', 'RETURNED'].includes(order.status)) {
         throw new ApiError(400, `Order cannot be cancelled in ${order.status} status`);
+    }
+
+    if (
+        actor.role === 'PATIENT' &&
+        ['PICKED_UP', 'SHIPPED', 'DELIVERY_FAILED'].includes(order.status)
+    ) {
+        throw new ApiError(
+            400,
+            'Order cannot be cancelled once it is out for delivery. Only the delivery rider can cancel it now.'
+        );
     }
 
     const updated = await orderRepo.transitionOrderStatusTx(order, 'CANCELLED', cancelReason, actor);
 
-    void enqueueNotification({
-        userId: order.patientId,
-        title: `Order #${order.orderNumber} Cancelled`,
-        body: cancelReason || 'Your order has been cancelled.',
-        data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
+    const cancellerText =
+        actor.role === 'RIDER'
+            ? 'delivery rider'
+            : actor.role === 'SUPER_ADMIN'
+              ? 'admin'
+              : 'customer';
+    const cancelledByLabel =
+        actor.role === 'RIDER' ? 'Rider' : actor.role === 'SUPER_ADMIN' ? 'Admin' : 'Patient';
+
+    // Dispatch notifications asynchronously after response cycle so HTTP cancel responds immediately
+    setImmediate(() => {
+        void enqueueNotification({
+            userId: order.patientId,
+            title: `Order #${order.orderNumber} Cancelled`,
+            body:
+                actor.role === 'RIDER'
+                    ? `Your order was cancelled by the delivery rider${cancelReason ? `: ${cancelReason}` : '.'}`
+                    : cancelReason || 'Your order has been cancelled.',
+            data: { orderId: order.id, orderNumber: order.orderNumber, link: '/orders' },
+        });
+
+        void notifyPharmacyAndAdmins(order.pharmacyId, {
+            title: `Order #${order.orderNumber} Cancelled by ${cancelledByLabel}`,
+            body: cancelReason
+                ? `Cancelled by ${cancellerText}: ${cancelReason}`
+                : `Order #${order.orderNumber} was cancelled by ${cancellerText}.`,
+            data: { orderId: order.id, orderNumber: order.orderNumber, link: '/pharmacy/orders' },
+        });
+
+        const assignedRiderId = order.delivery?.riderId;
+        if (assignedRiderId && actor.role !== 'RIDER') {
+            void enqueueNotification({
+                userId: assignedRiderId,
+                title: `Order #${order.orderNumber} Cancelled`,
+                body: `This order was cancelled by the ${cancellerText}. Do not deliver.`,
+                data: { orderId: order.id, orderNumber: order.orderNumber, link: '/rider/deliveries' },
+            });
+        }
     });
 
-    return updated;
+    return {
+        id: updated.orderNumber || updated.id,
+        backendId: updated.id,
+        orderNumber: updated.orderNumber,
+        status: updated.status,
+        cancelReason: updated.cancelReason || cancelReason || null,
+        cancelledAt: updated.cancelledAt || new Date().toISOString(),
+        cancelledByRole: actor.role,
+        cancelledByLabel,
+    };
 };
 
 export const getPharmacyOrdersForCurrentUser = async (actor: Actor) => {

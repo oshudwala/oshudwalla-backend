@@ -490,7 +490,7 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
 
     // 1. Fetch all real orders
     const allOrders = await prisma.order.findMany({
-        where: { status: { not: 'CANCELLED' } },
+        where: { status: { notIn: ['CANCELLED', 'REJECTED'] } },
         select: {
             id: true,
             orderNumber: true,
@@ -595,6 +595,7 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
     const currentCompletedDeliveries = allCompletedSource.filter(
         (d) =>
             (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') &&
+            !['CANCELLED', 'REJECTED'].includes(d.order?.status || '') &&
             isInMonth(getDeliveryTimestamp(d), currentMonthKey)
     );
 
@@ -625,6 +626,7 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
             (d) =>
                 (riderKeys.has(d.riderId) || (d.batch?.riderId && riderKeys.has(d.batch.riderId))) &&
                 (d.status === 'DELIVERED' || d.order?.status === 'DELIVERED') &&
+                !['CANCELLED', 'REJECTED'].includes(d.order?.status || '') &&
                 isInMonth(getDeliveryTimestamp(d), currentMonthKey)
         );
 
