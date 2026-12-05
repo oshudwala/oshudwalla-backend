@@ -4,6 +4,7 @@ import { ApiError } from '../../utils/apiError';
 import * as repo from './appointment.repository';
 import * as notificationService from '../notification/notification.service';
 import { getIO } from '../../config/socket';
+import { getConsultationSessions, todayIstIso } from '../schedule/schedule.service';
 
 type Actor = { id: string; role: RoleName };
 
@@ -73,7 +74,21 @@ const assertCanManageClinicQueue = async (pharmacyDoctorId: string, actor: Actor
     throw new ApiError(403, 'Forbidden');
 };
 
+const assertValidConsultationDate = async (pharmacyDoctorId: string, dateIso: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new ApiError(400, 'Date must be YYYY-MM-DD');
+    if (dateIso < todayIstIso()) throw new ApiError(400, 'Cannot book an appointment for a past date');
+    const r = await getConsultationSessions(pharmacyDoctorId, dateIso, dateIso);
+    if (r.days.length === 0) {
+        throw new ApiError(400, 'Doctor has no consultation at this clinic on the selected date');
+    }
+};
+
 export const bookAppointment = async (body: any, actor: Actor) => {
+    if (!body.slotId) {
+        const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
+        if (!body.pharmacyDoctorId || !dateIso) throw new ApiError(400, 'pharmacyDoctorId and date are required');
+        await assertValidConsultationDate(body.pharmacyDoctorId, dateIso);
+    }
     const created: any = await repo.bookAppointmentTx(actor.id, body, actor);
 
     // Notify patient with their assigned queue token
@@ -361,6 +376,9 @@ export const fastWalkInBook = async (
     if (phone.length < 10) throw new ApiError(400, "Valid 10-digit phone number is required");
     if (!body.fullName?.trim()) throw new ApiError(400, "Patient name is required");
 
+    const dateStr = String(body.date || todayIstIso()).slice(0, 10);
+    // Validate against real schedule BEFORE creating any patient record
+    await assertValidConsultationDate(body.pharmacyDoctorId, dateStr);
     // 1. Find existing patient or create fast
     let patient = await prisma.user.findFirst({ where: { phone: { endsWith: phone } } });
     if (!patient) {
@@ -380,38 +398,11 @@ export const fastWalkInBook = async (
         });
     }
 
-    // 2. Find or create an open slot for today/selected date
-    const dateStr = body.date || new Date().toISOString().slice(0, 10);
-    const targetDate = new Date(`${dateStr}T00:00:00.000Z`);
-
-    let slot = await prisma.appointmentSlot.findFirst({
-        where: {
-            pharmacyDoctorId: body.pharmacyDoctorId,
-            slotDate: targetDate,
-            status: "OPEN",
-        },
-        orderBy: { startMinute: "asc" },
-    });
-
-    if (!slot) {
-        slot = await prisma.appointmentSlot.create({
-            data: {
-                pharmacyDoctorId: body.pharmacyDoctorId,
-                slotDate: targetDate,
-                startMinute: 540,
-                endMinute: 1260,
-                capacity: 200,
-                bookedCount: 0,
-                status: "OPEN",
-            },
-        });
-    }
-
-    // 3. Book using existing serial-queue booking flow
+    // 2. Book by consultation date only (validated against the doctor's real schedule)
     return await bookAppointment(
         {
             pharmacyDoctorId: body.pharmacyDoctorId,
-            slotId: slot.id,
+            date: dateStr,
             reason: body.reason || "Walk-in Consultation",
         },
         { id: patient.id, role: "PATIENT" as any }

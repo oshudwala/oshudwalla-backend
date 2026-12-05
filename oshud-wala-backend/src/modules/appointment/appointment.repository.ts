@@ -50,51 +50,70 @@ export const bookAppointmentTx = (
                 if (existing) return existing;
             }
 
-            let slotId = body.slotId;
-
-            // If slotId is not provided, dynamically find or create slot using pharmacyDoctorId and date/time
-            if (!slotId && body.pharmacyDoctorId && (body.date || body.slotDate)) {
-                const rawDate = body.date || body.slotDate;
-                const targetDate = new Date(`${rawDate}T00:00:00.000Z`);
-                let sMinute = body.startMinute;
-                if (sMinute === undefined || sMinute === null) {
-                    if (body.slotTime) {
-                        const match = String(body.slotTime).match(/(\d+):(\d+)\s*(AM|PM)?/i);
-                        if (match) {
-                            let h = parseInt(match[1], 10);
-                            const m = parseInt(match[2], 10);
-                            const ampm = match[3]?.toUpperCase();
-                            if (ampm === 'PM' && h < 12) h += 12;
-                            if (ampm === 'AM' && h === 12) h = 0;
-                            sMinute = h * 60 + m;
-                        }
-                    }
+            if (!body.slotId) {
+                const rawDate = String(body.date || body.slotDate || '').slice(0, 10);
+                if (!body.pharmacyDoctorId || !rawDate) {
+                    throw new ApiError(400, 'pharmacyDoctorId and date are required');
                 }
-                sMinute = sMinute ?? 600; // default 10:00 AM
-                const eMinute = body.endMinute ?? (sMinute + 15);
+                const targetDate = new Date(`${rawDate}T00:00:00.000Z`);
 
-                const slotRecord = await tx.appointmentSlot.upsert({
-                    where: {
-                        pharmacyDoctorId_slotDate_startMinute: {
-                            pharmacyDoctorId: body.pharmacyDoctorId,
-                            slotDate: targetDate,
-                            startMinute: sMinute,
-                        },
-                    },
-                    create: {
-                        pharmacyDoctorId: body.pharmacyDoctorId,
-                        slotDate: targetDate,
-                        startMinute: sMinute,
-                        endMinute: eMinute,
-                        capacity: 10,
-                        bookedCount: 0,
-                        status: 'OPEN',
-                    },
-                    update: {},
+                const pdc = await tx.pharmacyDoctor.findUnique({
+                    where: { id: body.pharmacyDoctorId },
+                    include: { pharmacy: { select: { status: true } } },
                 });
-                slotId = slotRecord.id;
+                if (!pdc || !pdc.isActive || pdc.pharmacy.status !== 'ACTIVE') {
+                    throw new ApiError(400, 'Doctor or pharmacy is not active');
+                }
+
+                // Token issue first: row-locks QueueDay, so concurrent bookings serialize
+                const qd = await tx.queueDay.upsert({
+                    where: { pharmacyDoctorId_queueDate: { pharmacyDoctorId: pdc.id, queueDate: targetDate } },
+                    create: { pharmacyDoctorId: pdc.id, queueDate: targetDate, lastTokenIssued: 1, status: 'OPEN' },
+                    update: { lastTokenIssued: { increment: 1 } },
+                });
+
+                const dup = await tx.appointment.findFirst({
+                    where: {
+                        patientId,
+                        pharmacyDoctorId: pdc.id,
+                        appointmentDate: targetDate,
+                        status: { in: ['BOOKED', 'CHECKED_IN', 'IN_CONSULTATION'] },
+                    },
+                    select: { tokenNumber: true },
+                });
+                if (dup) {
+                    // throwing rolls back the token increment
+                    throw new ApiError(409, `Active appointment already exists for this doctor on this date (Token #${dup.tokenNumber})`);
+                }
+
+                const apptNo = `APT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+                const appt = await tx.appointment.create({
+                    data: {
+                        appointmentNumber: apptNo,
+                        patientId,
+                        pharmacyDoctorId: pdc.id,
+                        appointmentDate: targetDate,
+                        tokenNumber: qd.lastTokenIssued,
+                        status: 'BOOKED',
+                        feePaise: pdc.consultationFeePaise,
+                        reason,
+                        idempotencyKey,
+                    },
+                });
+                await tx.auditLog.create({
+                    data: {
+                        actorId: actor.id,
+                        actorRole: actor.role,
+                        action: 'APPOINTMENT_BOOKED',
+                        entityType: 'Appointment',
+                        entityId: appt.id,
+                        after: appt as any,
+                    },
+                });
+                return appt;
             }
 
+            const slotId = body.slotId;
             if (!slotId) throw new ApiError(400, 'Appointment slot could not be identified');
 
             // Lock the slot row to prevent concurrent overbooking
@@ -212,7 +231,7 @@ export const listPatientAppointments = async (patientId: string) => {
         const doc = a.pharmacyDoctor?.doctor;
         const cln = a.pharmacyDoctor?.pharmacy;
         const spec = doc?.specializations?.map((s: any) => s.specialization?.name).filter(Boolean).join(', ') || 'General Physician';
-        const slotTime = a.slot?.startMinute != null ? formatMinute(a.slot.startMinute) : '10:00 AM';
+        const slotTime = a.slot?.startMinute != null ? formatMinute(a.slot.startMinute) : null;
         const dateStr = a.appointmentDate ? new Date(a.appointmentDate).toLocaleDateString('en-IN', {
             day: 'numeric',
             month: 'short',
@@ -272,10 +291,12 @@ export const cancelAppointmentTx = (appointment: any, cancelReason: string | nul
                 },
             });
 
-            await tx.appointmentSlot.update({
-                where: { id: appointment.slotId },
-                data: { bookedCount: { decrement: 1 } },
-            });
+            if (appointment.slotId) {
+                await tx.appointmentSlot.update({
+                    where: { id: appointment.slotId },
+                    data: { bookedCount: { decrement: 1 } },
+                });
+            }
 
             // Shift all higher active tokens down by 1 (e.g. #3 -> #2, #4 -> #3)
             const higherAppointments = await tx.appointment.findMany({

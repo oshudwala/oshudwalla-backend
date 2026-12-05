@@ -116,7 +116,7 @@ export const saveException = async (body: any, actor: Actor) => {
     );
 };
 
-const matchesScheduleOnDate = (s: any, current: Date, key: string, dow: number, wom: number): boolean => {
+export const matchesScheduleOnDate = (s: any, current: Date, key: string, dow: number, wom: number): boolean => {
     if (s.validFrom > current || (s.validTo && s.validTo < current)) return false;
 
     switch (s.recurrenceType) {
@@ -227,11 +227,6 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
             if (!isHoliday && (!exc || exc.type !== 'LEAVE')) {
                 const wom = getWeekOfMonth(targetDate);
                 let matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
-                if (schedules.length === 0 && matching.length === 0) {
-                    matching = [
-                        { startMinute: 540, endMinute: 1260, slotDurationMinutes: 720, slotCapacity: 200 },
-                    ] as any;
-                }
                 const dynamicSlots: any[] = [];
                 for (const s of matching) {
                     const sMin = (exc && exc.type === 'MODIFIED_HOURS' && exc.startMinute != null) ? exc.startMinute : s.startMinute;
@@ -285,4 +280,63 @@ export const setSlotStatus = async (slotId: string, status: SlotStatus, actor: A
     if (!slot) throw new ApiError(404, 'Appointment slot not found');
     await assertCanManagePharmacyDoctor(slot.pharmacyDoctorId, actor);
     return await repo.updateSlotStatusWithAudit(slot, status, actor);
+};
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+export const todayIstIso = (): string => new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
+const fmt12 = (min: number) => {
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+
+// Real consultation sessions per date for ONE doctor at ONE clinic (pharmacyDoctorId)
+export const getConsultationSessions = async (pharmacyDoctorId: string, fromIso: string, toIso: string) => {
+    const pd = await repo.findPharmacyDoctorWithContext(pharmacyDoctorId);
+    if (!pd || !pd.isActive) throw new ApiError(404, 'Active doctor-pharmacy assignment not found');
+    if (pd.pharmacy.status !== 'ACTIVE') throw new ApiError(400, 'Pharmacy is not ACTIVE');
+
+    const from = toUtcDate(fromIso);
+    const to = toUtcDate(toIso);
+    const diffDays = Math.floor((to.getTime() - from.getTime()) / 86400000) + 1;
+    if (!(diffDays >= 1 && diffDays <= 60)) throw new ApiError(400, 'Date range must be between 1 and 60 days');
+
+    const { schedules, exceptions, holidays } = await repo.getGenerationInputs(pd.id, pd.pharmacyId, from, to);
+    const holidaySet = new Set(holidays.map((h: any) => dateKey(h.holidayDate)));
+    const excMap = new Map(exceptions.map((e: any) => [dateKey(e.exceptionDate), e]));
+    const active = schedules.filter((s: any) => s.isActive !== false);
+
+    const days: Array<{ date: string; sessions: any[] }> = [];
+    for (let i = 0; i < diffDays; i++) {
+        const cur = new Date(from.getTime() + i * 86400000);
+        const key = dateKey(cur);
+        if (holidaySet.has(key)) continue;
+        const exc: any = excMap.get(key);
+        if (exc && exc.type === 'LEAVE') continue;
+
+        const match = active.filter((s: any) =>
+            matchesScheduleOnDate(s, cur, key, cur.getUTCDay(), getWeekOfMonth(cur))
+        );
+        if (match.length === 0) continue;
+
+        const raw: any[] =
+            exc && exc.type === 'MODIFIED_HOURS' && exc.startMinute != null && exc.endMinute != null
+                ? [{ id: null, startMinute: exc.startMinute, endMinute: exc.endMinute }]
+                : match.map((s: any) => ({ id: s.id, startMinute: s.startMinute, endMinute: s.endMinute }));
+
+        days.push({
+            date: key,
+            sessions: raw
+                .sort((a, b) => a.startMinute - b.startMinute)
+                .map((s) => ({
+                    scheduleId: s.id,
+                    startMinute: s.startMinute,
+                    endMinute: s.endMinute,
+                    startTime: fmt12(s.startMinute),
+                    endTime: fmt12(s.endMinute),
+                })),
+        });
+    }
+    return { pharmacyDoctorId: pd.id, pharmacyId: pd.pharmacyId, days };
 };

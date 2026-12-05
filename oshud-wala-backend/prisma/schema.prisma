@@ -787,8 +787,8 @@ model Appointment {
   patient           User              @relation("PatientAppointments", fields: [patientId], references: [id])
   pharmacyDoctorId  String            @db.Uuid
   pharmacyDoctor    PharmacyDoctor    @relation(fields: [pharmacyDoctorId], references: [id])
-  slotId            String            @db.Uuid
-  slot              AppointmentSlot   @relation(fields: [slotId], references: [id])
+  slotId            String?            @db.Uuid
+  slot              AppointmentSlot?   @relation(fields: [slotId], references: [id])
   appointmentDate   DateTime          @db.Date
   tokenNumber       Int
   status            AppointmentStatus @default(BOOKED)

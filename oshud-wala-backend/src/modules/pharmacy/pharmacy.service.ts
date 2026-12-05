@@ -327,10 +327,22 @@ export const removePharmacyHoliday = async (id: string, holidayId: string, actor
     }
 };
 
+const assertCanManageReceptionists = async (pharmacyId: string, actor: Actor) => {
+    const existing = await assertCanEditPharmacy(pharmacyId, actor);
+    if ((actor.role as string) === 'RECEPTIONIST') {
+        const { prisma } = await import("../../config/prisma");
+        const owner = await prisma.pharmacyStaff.findFirst({
+            where: { userId: actor.id, pharmacyId, isActive: true, staffRole: 'OWNER' as any },
+        });
+        if (!owner) throw new ApiError(403, 'Only the clinic owner can manage receptionists');
+    }
+    return existing;
+};
+
 // ---------------- Step 3G: Pharmacy Receptionist ----------------
 
 export const addReceptionist = async (pharmacyId: string, body: any, actor: Actor) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
 
     const phone = String(body.phone).trim();
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
@@ -364,12 +376,12 @@ export const addReceptionist = async (pharmacyId: string, body: any, actor: Acto
 };
 
 export const fetchReceptionists = async (pharmacyId: string, actor: Actor) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
     return await pharmacyRepo.listPharmacyReceptionists(pharmacyId);
 };
 
 export const setReceptionistStatus = async (pharmacyId: string, staffId: string, isActive: boolean, actor: Actor) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
     const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
     if (!staff) throw new ApiError(404, 'Receptionist not found for this pharmacy');
     try {
@@ -391,7 +403,7 @@ export const assignReceptionistDoctor = async (
     pharmacyDoctorId: string | null,
     actor: Actor
 ) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
     const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
     if (!staff) throw new ApiError(404, "Receptionist not found for this pharmacy");
     const updated = await (await import("../../config/prisma")).prisma.pharmacyStaff.update({
@@ -408,7 +420,7 @@ export const changeReceptionistPassword = async (
     newPassword: string,
     actor: Actor
 ) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
     if (!newPassword || String(newPassword).trim().length < 6) {
         throw new ApiError(400, "Password must be at least 6 characters");
     }
@@ -428,7 +440,7 @@ export const deleteReceptionist = async (
     staffId: string,
     actor: Actor
 ) => {
-    await assertCanEditPharmacy(pharmacyId, actor);
+    await assertCanManageReceptionists(pharmacyId, actor);
     const staff = await pharmacyRepo.findReceptionistStaff(pharmacyId, staffId);
     if (!staff) throw new ApiError(404, "Receptionist not found for this pharmacy");
     const { prisma } = await import("../../config/prisma");

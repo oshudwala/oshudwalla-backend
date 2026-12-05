@@ -32,6 +32,7 @@ router.use(authenticate);
  *         description: Profile retrieved successfully
  */
 router.get('/profile', getMyProfile);
+router.get('/me', getMyProfile);
 
 /**
  * @swagger

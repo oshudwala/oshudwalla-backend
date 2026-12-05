@@ -15,6 +15,22 @@ const router = Router();
 
 router.use(authenticate);
 
+// Real consultation sessions for one doctor at one clinic (pharmacyDoctorId)
+router.get('/sessions/:pharmacyDoctorId', async (req, res, next) => {
+    try {
+        const { pharmacyDoctorId } = req.params;
+        const from = String(req.query.from || '').slice(0, 10);
+        const to = String(req.query.to || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+            return res.status(400).json({ success: false, message: 'from and to must be YYYY-MM-DD' });
+        }
+        const { getConsultationSessions } = await import('../schedule/schedule.service');
+        return res.json({ success: true, data: await getConsultationSessions(pharmacyDoctorId, from, to) });
+    } catch (e) {
+        return next(e);
+    }
+});
+
 // Patient booking & own list
 router.post('/', authorizeRoles('PATIENT'), validate(bookAppointmentSchema), c.bookAppointment);
 router.get('/walk-in/lookup', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), c.walkInLookup);
