@@ -193,7 +193,7 @@ export const updateAppointmentStatus = async (
 
     await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
 
-    if (appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED') {
+    if (appointment.status === 'CANCELLED') {
         throw new ApiError(400, `Appointment is already ${appointment.status}`);
     }
 
@@ -201,7 +201,7 @@ export const updateAppointmentStatus = async (
 
     // Send real-time queue notifications based on status transition
     if (status === 'CHECKED_IN') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_CHECKED_IN',
             title: `Checked In — Token #${appointment.tokenNumber}`,
             body: `You are checked in for your appointment. Please wait for your turn.`,
@@ -209,7 +209,7 @@ export const updateAppointmentStatus = async (
         });
     } else if (status === 'IN_CONSULTATION') {
         // 1. Notify the called patient
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_YOUR_TURN',
             title: `It's Your Turn! — Token #${appointment.tokenNumber}`,
             body: `Token #${appointment.tokenNumber} is now being called. Please proceed to the doctor's cabin.`,
@@ -227,7 +227,7 @@ export const updateAppointmentStatus = async (
             );
             const nextFull = nextWaiting ? await repo.findAppointmentById(nextWaiting.id) : null;
             if (nextWaiting && nextFull?.patientId) {
-                await safeNotify(nextFull.patientId, {
+                void safeNotify(nextFull.patientId, {
                     eventType: 'QUEUE_UP_NEXT',
                     title: `Get Ready! You're Next — Token #${nextWaiting.tokenNumber}`,
                     body: `Currently serving Token #${appointment.tokenNumber}. Please be ready near the consultation room.`,
@@ -243,14 +243,14 @@ export const updateAppointmentStatus = async (
             console.warn('[Next-In-Queue Notification Warning]:', (err as any)?.message || err);
         }
     } else if (status === 'COMPLETED') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'APPOINTMENT_COMPLETED',
             title: `Consultation Completed — Token #${appointment.tokenNumber}`,
             body: `Your consultation for Token #${appointment.tokenNumber} is complete. Get well soon!`,
             data: { appointmentId: appointment.id, tokenNumber: appointment.tokenNumber },
         });
     } else if (status === 'NO_SHOW') {
-        await safeNotify(appointment.patientId, {
+        void safeNotify(appointment.patientId, {
             eventType: 'QUEUE_SKIPPED',
             title: `Token #${appointment.tokenNumber} Skipped`,
             body: `You were marked as No-Show for Token #${appointment.tokenNumber}. Please contact the reception desk.`,
@@ -272,4 +272,148 @@ export const fetchLiveQueue = async (pharmacyDoctorId: string, date?: string) =>
 export const setQueueStatus = async (pharmacyDoctorId: string, queueDate: string, status: QueueStatus, actor: Actor) => {
     await assertCanManageClinicQueue(pharmacyDoctorId, actor);
     return await repo.updateQueueStatusTx(pharmacyDoctorId, toUtcDate(queueDate), status, actor);
+};
+
+
+export const startChamberSession = async (
+    pharmacyDoctorId: string,
+    dateStr: string | undefined,
+    actor: Actor
+) => {
+    await assertCanManageClinicQueue(pharmacyDoctorId, actor);
+    const targetDateStr = dateStr || new Date().toISOString().slice(0, 10);
+    const targetDate = new Date(`${targetDateStr}T00:00:00.000Z`);
+
+    const { prisma } = await import("../../config/prisma");
+    const pdInfo = await prisma.pharmacyDoctor.findUnique({
+        where: { id: pharmacyDoctorId },
+        include: {
+            doctor: { select: { fullName: true } },
+            pharmacy: { select: { name: true } },
+        },
+    });
+
+    const appointments = await prisma.appointment.findMany({
+        where: {
+            pharmacyDoctorId,
+            appointmentDate: targetDate,
+            status: { in: ["BOOKED", "CHECKED_IN"] },
+        },
+        orderBy: { tokenNumber: "asc" },
+    });
+
+    const docName = pdInfo?.doctor?.fullName || "Doctor";
+    const clinicName = pdInfo?.pharmacy?.name || "Clinic";
+
+    // Non-blocking broadcast to all waiting patients
+    for (const appt of appointments) {
+        void safeNotify(appt.patientId, {
+            eventType: "CHAMBER_STARTED",
+            title: `Dr. ${docName} Chamber Started!`,
+            body: `Dr. ${docName} has started the chamber at ${clinicName}. Please get ready — your serial token is #${appt.tokenNumber}.`,
+            priority: "HIGH",
+            data: {
+                appointmentId: appt.id,
+                pharmacyDoctorId,
+                tokenNumber: appt.tokenNumber,
+            },
+        });
+    }
+
+    emitQueueUpdate(pharmacyDoctorId, targetDate, "CHAMBER_STARTED", {
+        notifiedCount: appointments.length,
+    });
+
+    return {
+        pharmacyDoctorId,
+        date: targetDateStr,
+        notifiedCount: appointments.length,
+        message: `Chamber started and ${appointments.length} patients notified`,
+    };
+};
+
+
+export const lookupWalkInPatient = async (phoneRaw: string) => {
+    const phone = String(phoneRaw || "").replace(/\D/g, "").slice(-10);
+    if (phone.length < 10) return { found: false, patient: null };
+    const { prisma } = await import("../../config/prisma");
+    const user = await prisma.user.findFirst({
+        where: { phone: { endsWith: phone } },
+        select: { id: true, fullName: true, phone: true, email: true },
+    });
+    return { found: Boolean(user), patient: user || null };
+};
+
+export const fastWalkInBook = async (
+    body: {
+        pharmacyDoctorId: string;
+        phone: string;
+        fullName: string;
+        email?: string;
+        date?: string;
+        reason?: string;
+    },
+    actor: Actor
+) => {
+    await assertCanManageClinicQueue(body.pharmacyDoctorId, actor);
+    const { prisma } = await import("../../config/prisma");
+    const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
+    if (phone.length < 10) throw new ApiError(400, "Valid 10-digit phone number is required");
+    if (!body.fullName?.trim()) throw new ApiError(400, "Patient name is required");
+
+    // 1. Find existing patient or create fast
+    let patient = await prisma.user.findFirst({ where: { phone: { endsWith: phone } } });
+    if (!patient) {
+        const role = await prisma.role.findFirst({ where: { name: "PATIENT" } });
+        if (!role) throw new ApiError(500, "PATIENT role not configured");
+        const bcryptMod = await import("bcrypt");
+        const passwordHash = await bcryptMod.default.hash(phone, 8);
+        patient = await prisma.user.create({
+            data: {
+                fullName: body.fullName.trim(),
+                phone,
+                email: body.email?.trim() || null,
+                passwordHash,
+                roleId: role.id,
+                status: "ACTIVE",
+            },
+        });
+    }
+
+    // 2. Find or create an open slot for today/selected date
+    const dateStr = body.date || new Date().toISOString().slice(0, 10);
+    const targetDate = new Date(`${dateStr}T00:00:00.000Z`);
+
+    let slot = await prisma.appointmentSlot.findFirst({
+        where: {
+            pharmacyDoctorId: body.pharmacyDoctorId,
+            slotDate: targetDate,
+            status: "OPEN",
+        },
+        orderBy: { startMinute: "asc" },
+    });
+
+    if (!slot) {
+        slot = await prisma.appointmentSlot.create({
+            data: {
+                pharmacyDoctorId: body.pharmacyDoctorId,
+                slotDate: targetDate,
+                startMinute: 540,
+                endMinute: 1260,
+                capacity: 200,
+                bookedCount: 0,
+                status: "OPEN",
+            },
+        });
+    }
+
+    // 3. Book using existing serial-queue booking flow
+    return await bookAppointment(
+        {
+            pharmacyDoctorId: body.pharmacyDoctorId,
+            slotId: slot.id,
+            reason: body.reason || "Walk-in Consultation",
+        },
+        { id: patient.id, role: "PATIENT" as any }
+    );
 };

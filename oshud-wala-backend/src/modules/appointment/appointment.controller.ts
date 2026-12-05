@@ -55,3 +55,24 @@ export const updateQueueStatus = asyncHandler(async (req: AuthRequest, res: Resp
     );
     res.status(200).json(new ApiResponse(200, data, 'Queue status updated'));
 });
+
+export const startChamber = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const data = await service.startChamberSession(
+        req.params.pharmacyDoctorId,
+        req.body?.date || (req.query?.date as string | undefined),
+        actor
+    );
+    res.status(200).json(new ApiResponse(200, data, data.message));
+});
+
+export const walkInLookup = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const data = await service.lookupWalkInPatient(String(req.query.phone || ""));
+    res.status(200).json(new ApiResponse(200, data, "Patient lookup complete"));
+});
+
+export const walkInBook = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const data = await service.fastWalkInBook(req.body, actor);
+    res.status(201).json(new ApiResponse(201, data, "Walk-in appointment booked successfully"));
+});

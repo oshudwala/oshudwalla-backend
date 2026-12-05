@@ -218,7 +218,10 @@ export const updatePharmacyMedia = async (id: string, body: any, actor: Actor) =
     if (existing.status !== 'ACTIVE') throw new ApiError(400, 'Pharmacy is not ACTIVE');
 
     if (actor.role !== 'SUPER_ADMIN') {
-        const link = await pharmacyRepo.findActiveOwnerLink(actor.id, id);
+        const { prisma } = await import("../../config/prisma");
+        const link = await prisma.pharmacyStaff.findFirst({
+            where: { userId: actor.id, pharmacyId: id, isActive: true },
+        });
         if (!link) throw new ApiError(403, 'You can only edit your own pharmacy');
     }
 
@@ -243,7 +246,8 @@ export const updatePharmacyServices = async (id: string, body: any, actor: Actor
     if (existing.status !== 'ACTIVE') throw new ApiError(400, 'Pharmacy is not ACTIVE');
 
     if (actor.role !== 'SUPER_ADMIN') {
-        const link = await pharmacyRepo.findActiveOwnerLink(actor.id, id);
+        const { prisma } = await import("../../config/prisma");
+        const link = await prisma.pharmacyStaff.findFirst({ where: { userId: actor.id, pharmacyId: id, isActive: true } });
         if (!link) throw new ApiError(403, 'You can only edit your own pharmacy');
     }
 

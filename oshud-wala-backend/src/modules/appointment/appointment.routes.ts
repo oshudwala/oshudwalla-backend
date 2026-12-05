@@ -17,11 +17,14 @@ router.use(authenticate);
 
 // Patient booking & own list
 router.post('/', authorizeRoles('PATIENT'), validate(bookAppointmentSchema), c.bookAppointment);
+router.get('/walk-in/lookup', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), c.walkInLookup);
+router.post('/walk-in/book', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), c.walkInBook);
 router.get('/my', authorizeRoles('PATIENT'), c.getMyAppointments);
 
 // Live queue (all authenticated users can view; clinic staff/doctor/admin can pause/close)
 router.get('/queue/:pharmacyDoctorId', validate(getQueueSchema), c.getLiveQueue);
 router.patch('/queue/:pharmacyDoctorId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(updateQueueStatusSchema), c.updateQueueStatus);
+router.post('/queue/:pharmacyDoctorId/start', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), c.startChamber);
 
 // Clinic/Doctor appointment list
 router.get('/pharmacy-doctor/:pharmacyDoctorId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(listPharmacyDoctorAppointmentsSchema), c.getPharmacyDoctorAppointments);
