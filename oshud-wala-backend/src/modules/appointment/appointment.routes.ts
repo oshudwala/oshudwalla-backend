@@ -26,6 +26,10 @@ router.get('/queue/:pharmacyDoctorId', validate(getQueueSchema), c.getLiveQueue)
 router.patch('/queue/:pharmacyDoctorId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(updateQueueStatusSchema), c.updateQueueStatus);
 router.post('/queue/:pharmacyDoctorId/start', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), c.startChamber);
 
+// Unified All Appointments (filtered, paginated) & CSV Export
+router.get("/", authorizeRoles("SUPER_ADMIN", "PHARMACY", "RECEPTIONIST", "DOCTOR"), c.listAllAppointments);
+router.get("/export", authorizeRoles("SUPER_ADMIN", "PHARMACY", "RECEPTIONIST", "DOCTOR"), c.exportAppointmentsCsv);
+
 // Clinic/Doctor appointment list
 router.get('/pharmacy-doctor/:pharmacyDoctorId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(listPharmacyDoctorAppointmentsSchema), c.getPharmacyDoctorAppointments);
 

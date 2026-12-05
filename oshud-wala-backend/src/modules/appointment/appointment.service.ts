@@ -417,3 +417,200 @@ export const fastWalkInBook = async (
         { id: patient.id, role: "PATIENT" as any }
     );
 };
+
+
+const formatMin12h = (mins?: number | null): string => {
+    if (mins === null || mins === undefined || !Number.isFinite(mins)) return "Live Serial Queue";
+    const h24 = Math.floor(mins / 60) % 24;
+    const m = mins % 60;
+    const period = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${period}`;
+};
+
+const buildScopedAppointmentWhere = async (query: any, actor: Actor) => {
+    const { prisma } = await import("../../config/prisma");
+    const where: any = {};
+
+    // Role-based scoping
+    if (actor.role === "SUPER_ADMIN") {
+        if (query.pharmacyId || query.clinicId) {
+            where.pharmacyDoctor = { pharmacyId: String(query.pharmacyId || query.clinicId) };
+        }
+    } else if (actor.role === "DOCTOR") {
+        const doc = await prisma.doctor.findFirst({ where: { userId: actor.id }, select: { id: true } });
+        if (!doc) return { empty: true, where };
+        where.pharmacyDoctor = { doctorId: doc.id };
+    } else {
+        // PHARMACY, CLINIC, RECEPTIONIST -> scope to their active pharmacies
+        const staffRows = await prisma.pharmacyStaff.findMany({
+            where: { userId: actor.id, isActive: true },
+            select: { pharmacyId: true },
+        });
+        const pharmacyIds = staffRows.map((s) => s.pharmacyId);
+        if (pharmacyIds.length === 0) return { empty: true, where };
+
+        const requestedClinicId = query.pharmacyId || query.clinicId;
+        if (requestedClinicId && !pharmacyIds.includes(String(requestedClinicId))) {
+            return { empty: true, where };
+        }
+        where.pharmacyDoctor = {
+            pharmacyId: requestedClinicId ? String(requestedClinicId) : { in: pharmacyIds },
+        };
+    }
+
+    if (query.pharmacyDoctorId) {
+        where.pharmacyDoctorId = String(query.pharmacyDoctorId);
+    }
+    if (query.doctorId) {
+        where.pharmacyDoctor = { ...(where.pharmacyDoctor || {}), doctorId: String(query.doctorId) };
+    }
+    if (query.status && query.status !== "ALL") {
+        where.status = String(query.status);
+    }
+
+    // Date / Date Range filter
+    if (query.date) {
+        const d = new Date(`${String(query.date).slice(0, 10)}T00:00:00.000Z`);
+        const next = new Date(d.getTime() + 86400000);
+        where.appointmentDate = { gte: d, lt: next };
+    } else if (query.dateFrom || query.dateTo) {
+        where.appointmentDate = {};
+        if (query.dateFrom) {
+            where.appointmentDate.gte = new Date(`${String(query.dateFrom).slice(0, 10)}T00:00:00.000Z`);
+        }
+        if (query.dateTo) {
+            const end = new Date(`${String(query.dateTo).slice(0, 10)}T00:00:00.000Z`);
+            where.appointmentDate.lt = new Date(end.getTime() + 86400000);
+        }
+    }
+
+    // Search by patient name, phone, or token number
+    if (query.search && String(query.search).trim()) {
+        const q = String(query.search).trim();
+        const num = Number(q);
+        where.OR = [
+            { patient: { fullName: { contains: q, mode: "insensitive" } } },
+            { patient: { phone: { contains: q } } },
+            ...(Number.isInteger(num) && num > 0 ? [{ tokenNumber: num }] : []),
+        ];
+    }
+
+    return { empty: false, where };
+};
+
+export const listAllAppointments = async (query: any, actor: Actor) => {
+    const { prisma } = await import("../../config/prisma");
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+    const skip = (page - 1) * limit;
+
+    const { empty, where } = await buildScopedAppointmentWhere(query, actor);
+    if (empty) {
+        return { items: [], pagination: { page, limit, total: 0, totalPages: 0 } };
+    }
+
+    const [total, rows] = await Promise.all([
+        prisma.appointment.count({ where }),
+        prisma.appointment.findMany({
+            where,
+            skip,
+            take: limit,
+            orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
+            include: {
+                patient: { select: { id: true, fullName: true, phone: true, email: true } },
+                slot: { select: { id: true, startMinute: true, endMinute: true } },
+                pharmacyDoctor: {
+                    select: {
+                        id: true,
+                        consultationFeePaise: true,
+                        pharmacy: { select: { id: true, name: true, city: true } },
+                        doctor: { select: { id: true, fullName: true, qualifications: true } },
+                    },
+                },
+            },
+        }),
+    ]);
+
+    const items = rows.map((a: any) => ({
+        id: a.id,
+        tokenNumber: a.tokenNumber,
+        status: a.status,
+        reason: a.reason,
+        appointmentDate: a.appointmentDate ? a.appointmentDate.toISOString().slice(0, 10) : "",
+        appointmentTime: a.slot
+            ? `${formatMin12h(a.slot.startMinute)} - ${formatMin12h(a.slot.endMinute)}`
+            : "Live Serial Queue",
+        patientId: a.patientId,
+        patientName: a.patient?.fullName || "Patient",
+        patientPhone: a.patient?.phone || "",
+        doctorId: a.pharmacyDoctor?.doctor?.id || "",
+        doctorName: a.pharmacyDoctor?.doctor?.fullName || "Doctor",
+        pharmacyDoctorId: a.pharmacyDoctorId,
+        clinicId: a.pharmacyDoctor?.pharmacy?.id || "",
+        clinicName: a.pharmacyDoctor?.pharmacy?.name || "Clinic",
+        createdAt: a.createdAt,
+    }));
+
+    return {
+        items,
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
+};
+
+export const exportAppointmentsCsv = async (query: any, actor: Actor): Promise<string> => {
+    const { prisma } = await import("../../config/prisma");
+    const { empty, where } = await buildScopedAppointmentWhere(query, actor);
+    const headers = [
+        "Appointment ID",
+        "Token Number",
+        "Patient Name",
+        "Patient Phone",
+        "Doctor Name",
+        "Clinic Name",
+        "Appointment Date",
+        "Appointment Time",
+        "Appointment Status",
+    ];
+    if (empty) return headers.join(",") + "\n";
+
+    const rows = await prisma.appointment.findMany({
+        where,
+        take: 5000,
+        orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
+        include: {
+            patient: { select: { fullName: true, phone: true } },
+            slot: { select: { startMinute: true, endMinute: true } },
+            pharmacyDoctor: {
+                select: {
+                    pharmacy: { select: { name: true } },
+                    doctor: { select: { fullName: true } },
+                },
+            },
+        },
+    });
+
+    const esc = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = [headers.join(",")];
+    for (const a of rows as any[]) {
+        const timeStr = a.slot
+            ? `${formatMin12h(a.slot.startMinute)} - ${formatMin12h(a.slot.endMinute)}`
+            : "Live Serial Queue";
+        lines.push(
+            [
+                a.id,
+                a.tokenNumber ?? "",
+                a.patient?.fullName || "Patient",
+                a.patient?.phone || "",
+                a.pharmacyDoctor?.doctor?.fullName || "Doctor",
+                a.pharmacyDoctor?.pharmacy?.name || "Clinic",
+                a.appointmentDate ? a.appointmentDate.toISOString().slice(0, 10) : "",
+                timeStr,
+                a.status,
+            ]
+                .map(esc)
+                .join(",")
+        );
+    }
+    return lines.join("\n") + "\n";
+};

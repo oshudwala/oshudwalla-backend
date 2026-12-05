@@ -76,3 +76,30 @@ export const walkInBook = asyncHandler(async (req: AuthRequest, res: Response) =
     const data = await service.fastWalkInBook(req.body, actor);
     res.status(201).json(new ApiResponse(201, data, "Walk-in appointment booked successfully"));
 });
+
+export const listAllAppointments = async (req: AuthRequest, res: Response, next: any) => {
+    try {
+        const actor = { id: req.user!.userId, role: req.user!.role as any };
+        const data = await service.listAllAppointments(req.query, actor);
+        return res.status(200).json({
+            success: true,
+            message: "Appointments fetched successfully",
+            data,
+        });
+    } catch (err) {
+        return next(err);
+    }
+};
+
+export const exportAppointmentsCsv = async (req: AuthRequest, res: Response, next: any) => {
+    try {
+        const actor = { id: req.user!.userId, role: req.user!.role as any };
+        const csv = await service.exportAppointmentsCsv(req.query, actor);
+        const suffix = req.query.date ? String(req.query.date) : "all";
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", `attachment; filename="appointments-${suffix}.csv"`);
+        return res.status(200).send(csv);
+    } catch (err) {
+        return next(err);
+    }
+};
