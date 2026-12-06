@@ -148,7 +148,35 @@ export const bookAppointment = async (body: any, actor: Actor) => {
 };
 
 export const fetchMyAppointments = async (patientId: string) => {
-    return await repo.listPatientAppointments(patientId);
+    const { prisma } = await import("../../config/prisma");
+    const rows = await prisma.appointment.findMany({
+        where: { patientId },
+        orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
+        include: {
+            patient: { select: { id: true, fullName: true, phone: true, email: true } },
+            slot: { select: { id: true, startMinute: true, endMinute: true } },
+            pharmacyDoctor: {
+                include: {
+                    pharmacy: { select: { id: true, name: true, city: true } },
+                    doctor: { select: { id: true, fullName: true, qualifications: true } },
+                    schedules: {
+                        where: { isActive: true },
+                        select: { dayOfWeek: true, startMinute: true, endMinute: true, specificDate: true, weekOfMonth: true, isActive: true },
+                    },
+                },
+            },
+        },
+    });
+    // Enriched with schedule-resolved appointmentTime (matches Print & Admin Panel)
+    return rows.map((a: any) => {
+        const appointmentTime = resolveAppointmentTimeLabel(a);
+        return {
+            ...a,
+            appointmentTime,
+            slotTime: appointmentTime,
+            scheduleLabel: appointmentTime,
+        };
+    });
 };
 
 export const fetchPharmacyDoctorAppointments = async (pharmacyDoctorId: string, date: string | undefined, actor: Actor) => {
@@ -437,6 +465,43 @@ const formatMin12h = (mins?: number | null): string => {
     return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${period}`;
 };
 
+const resolveAppointmentTimeLabel = (a: any): string => {
+    if (a?.slot && typeof a.slot.startMinute === "number" && typeof a.slot.endMinute === "number") {
+        return `${formatMin12h(a.slot.startMinute)} – ${formatMin12h(a.slot.endMinute)}`;
+    }
+    const schedules: any[] = a?.pharmacyDoctor?.schedules || [];
+    if (!schedules.length || !a?.appointmentDate) return "Live Serial Queue";
+
+    const dateIso =
+        a.appointmentDate instanceof Date
+            ? a.appointmentDate.toISOString().slice(0, 10)
+            : String(a.appointmentDate).slice(0, 10);
+    const utcDate = new Date(`${dateIso}T00:00:00.000Z`);
+    const dow = utcDate.getUTCDay(); // 0=Sun..6=Sat (timezone-safe for @db.Date)
+    const weekOfMonth = Math.ceil(utcDate.getUTCDate() / 7);
+
+    const active = schedules.filter((sc) => sc && sc.isActive !== false);
+    const specific = active.filter(
+        (sc) => sc.specificDate && new Date(sc.specificDate).toISOString().slice(0, 10) === dateIso
+    );
+    const matching = specific.length
+        ? specific
+        : active.filter((sc) => {
+              if (sc.specificDate) return false;
+              if (Number(sc.dayOfWeek) !== dow) return false;
+              if (sc.weekOfMonth && Number(sc.weekOfMonth) !== weekOfMonth) return false;
+              return true;
+          });
+
+    if (!matching.length) return "Live Serial Queue";
+
+    const sorted = [...matching].sort((x, y) => Number(x.startMinute) - Number(y.startMinute));
+    return sorted
+        .map((sc) => `${formatMin12h(sc.startMinute)} – ${formatMin12h(sc.endMinute)}`)
+        .join(", ");
+};
+
+
 const buildScopedAppointmentWhere = async (query: any, actor: Actor) => {
     const { prisma } = await import("../../config/prisma");
     const where: any = {};
@@ -535,6 +600,10 @@ export const listAllAppointments = async (query: any, actor: Actor) => {
                         consultationFeePaise: true,
                         pharmacy: { select: { id: true, name: true, city: true } },
                         doctor: { select: { id: true, fullName: true, qualifications: true } },
+                        schedules: {
+                            where: { isActive: true },
+                            select: { dayOfWeek: true, startMinute: true, endMinute: true, specificDate: true, weekOfMonth: true, isActive: true },
+                        },
                     },
                 },
             },
@@ -547,9 +616,7 @@ export const listAllAppointments = async (query: any, actor: Actor) => {
         status: a.status,
         reason: a.reason,
         appointmentDate: a.appointmentDate ? a.appointmentDate.toISOString().slice(0, 10) : "",
-        appointmentTime: a.slot
-            ? `${formatMin12h(a.slot.startMinute)} - ${formatMin12h(a.slot.endMinute)}`
-            : "Live Serial Queue",
+        appointmentTime: resolveAppointmentTimeLabel(a),
         patientId: a.patientId,
         patientName: a.patient?.fullName || "Patient",
         patientPhone: a.patient?.phone || "",
