@@ -762,7 +762,7 @@ export const getAdminFinanceOverview = async (selectedMonth?: string) => {
     const monthLabel = new Intl.DateTimeFormat('en-US', {
         month: 'long',
         year: 'numeric',
-        timeZone: 'UTC',
+        timeZone: 'Asia/Kolkata',
     }).format(new Date(Date.UTC(currentYear, currentMonthNum - 1, 15)));
 
     return serializeBigInts({
