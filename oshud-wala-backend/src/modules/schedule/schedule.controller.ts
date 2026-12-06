@@ -36,3 +36,9 @@ export const updateSlotStatus = asyncHandler(async (req: AuthRequest, res: Respo
     const data = await service.setSlotStatus(req.params.slotId, req.body.status, actorOf(req));
     res.status(200).json(new ApiResponse(200, data, 'Appointment slot status updated'));
 });
+
+
+export const deleteSchedule = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const data = await service.deleteSchedule(req.params.scheduleId, actorOf(req));
+    res.status(200).json(new ApiResponse(200, data, "Doctor schedule removed"));
+});

@@ -16,7 +16,7 @@ const assertCanManagePharmacyDoctor = async (pharmacyDoctorId: string, actor: Ac
 
     if (actor.role === 'SUPER_ADMIN') return pd;
 
-    if (actor.role === 'PHARMACY') {
+    if (['PHARMACY', 'CLINIC', 'RECEPTIONIST'].includes(String(actor.role))) {
         const ownerLink = await repo.findActiveOwnerLink(actor.id, pd.pharmacyId);
         if (!ownerLink) throw new ApiError(403, 'You can only manage schedules for your own pharmacy');
         return pd;
@@ -58,22 +58,6 @@ export const createSchedule = async (body: any, actor: Actor) => {
         validFrom,
         validTo,
     });
-
-    // Strict same-clinic duplicate/overlap check
-    const { prisma } = await import("../../config/prisma");
-    const existingOverlap = await prisma.doctorSchedule.findFirst({
-        where: {
-            pharmacyDoctorId: body.pharmacyDoctorId,
-            isActive: true,
-            dayOfWeek,
-            ...(recurrenceType === "SPECIFIC_DATE" && specificDate ? { specificDate } : {}),
-            startMinute: { lt: body.endMinute },
-            endMinute: { gt: body.startMinute },
-        },
-    });
-    if (existingOverlap) {
-        throw new ApiError(409, "This doctor already has a schedule overlapping this time slot.");
-    }
 
     return await repo.createScheduleWithAudit(
         {
@@ -339,4 +323,12 @@ export const getConsultationSessions = async (pharmacyDoctorId: string, fromIso:
         });
     }
     return { pharmacyDoctorId: pd.id, pharmacyId: pd.pharmacyId, days };
+};
+
+
+export const deleteSchedule = async (scheduleId: string, actor: Actor) => {
+    const schedule = await repo.findScheduleById(scheduleId);
+    if (!schedule || !schedule.isActive) throw new ApiError(404, "Active doctor schedule not found");
+    await assertCanManagePharmacyDoctor(schedule.pharmacyDoctorId, actor);
+    return await repo.deactivateScheduleWithAudit(schedule, actor);
 };

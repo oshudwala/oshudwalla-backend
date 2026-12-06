@@ -14,7 +14,7 @@ export const findPharmacyDoctorWithContext = (id: string) =>
 
 export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
     prisma.pharmacyStaff.findFirst({
-        where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true },
+        where: { userId, pharmacyId, isActive: true },
     });
 
 export const createScheduleWithAudit = (data: any, actor: Actor) =>
@@ -144,6 +144,33 @@ export const updateSlotStatusWithAudit = (slot: any, status: SlotStatus, actor: 
                     entityId: slot.id,
                     before: { status: slot.status } as any,
                     after: { status: updated.status } as any,
+                },
+            });
+            return updated;
+        },
+        { maxWait: 10000, timeout: 30000 }
+    );
+
+
+export const findScheduleById = (scheduleId: string) =>
+    prisma.doctorSchedule.findUnique({ where: { id: scheduleId } });
+
+export const deactivateScheduleWithAudit = (schedule: any, actor: Actor) =>
+    prisma.$transaction(
+        async (tx) => {
+            const updated = await tx.doctorSchedule.update({
+                where: { id: schedule.id },
+                data: { isActive: false },
+            });
+            await tx.auditLog.create({
+                data: {
+                    actorId: actor.id,
+                    actorRole: actor.role,
+                    action: "DOCTOR_SCHEDULE_DELETED",
+                    entityType: "DoctorSchedule",
+                    entityId: schedule.id,
+                    before: schedule as any,
+                    after: updated as any,
                 },
             });
             return updated;
