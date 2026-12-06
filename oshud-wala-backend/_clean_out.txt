@@ -1,0 +1,61 @@
+MODE: DRY RUN (nothing changes)
+
+[1] Slots with zero appointments: 23
+┌────────────────────────────┬────────┐
+│ (index)                    │ Values │
+├────────────────────────────┼────────┤
+│ dr. payel @ nas diagnostic │ 12     │
+│ Deb da @ nas diagnostic    │ 5      │
+│ dr. payel @ apollo         │ 2      │
+│ dr. payel @ medicare       │ 1      │
+│ Dr. Sohel @ apollo         │ 2      │
+│ dr. saheb @ nas diagnostic │ 1      │
+└────────────────────────────┴────────┘
+┌─────────┬─────────────┬──────────────┬───────────────┬──────────┐
+│ (index) │ doctor      │ date         │ time          │ capacity │
+├─────────┼─────────────┼──────────────┼───────────────┼──────────┤
+│ 0       │ 'Deb da'    │ '2026-12-03' │ '09:00-21:00' │ 200      │
+│ 1       │ 'dr. payel' │ '2026-12-04' │ '09:00-21:00' │ 200      │
+│ 2       │ 'dr. payel' │ '2026-12-04' │ '09:00-21:00' │ 200      │
+│ 3       │ 'dr. payel' │ '2026-12-05' │ '09:00-21:00' │ 200      │
+│ 4       │ 'dr. payel' │ '2026-12-06' │ '09:00-21:00' │ 200      │
+└─────────┴─────────────┴──────────────┴───────────────┴──────────┘
+[2] Slots with appointments (KEPT, history): 4
+
+[3] DoctorSchedule rows: 18
+┌─────────┬────────────┬─────────────┬──────────────────┬──────────┬─────┬───────────────┬────────────────────────────────┐
+│ (index) │ id         │ doctor      │ clinic           │ type     │ dow │ time          │ createdBy                      │
+├─────────┼────────────┼─────────────┼──────────────────┼──────────┼─────┼───────────────┼────────────────────────────────┤
+│ 0       │ '2ec50952' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 0   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 1       │ 'd4e9c5aa' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 0   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 2       │ '77351f4b' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 1   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 3       │ '366e44ba' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 1   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 4       │ '0130cb22' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 2   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 5       │ '9af6fc18' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 2   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 6       │ '48abd1ab' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 3   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 7       │ '253d8c11' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 3   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 8       │ 'eeb1e038' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 4   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 9       │ '194ca129' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 4   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 10      │ '5002d2b6' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 5   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 11      │ 'fad6f73b' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 5   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 12      │ '66c2ea26' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 6   │ '10:00-12:00' │ 'NO AUDIT (script/seed)'       │
+│ 13      │ '8103a778' │ 'Deb da'    │ 'nas diagnostic' │ 'WEEKLY' │ 6   │ '13:00-16:00' │ 'NO AUDIT (script/seed)'       │
+│ 14      │ '23cb788b' │ 'dr. saheb' │ 'nas diagnostic' │ 'WEEKLY' │ 0   │ '10:30-13:30' │ 'SUPER_ADMIN 2026-12-06T06:17' │
+│ 15      │ '3fadc31a' │ 'Dr. Sohel' │ 'apollo'         │ 'WEEKLY' │ 1   │ '10:00-13:00' │ 'SUPER_ADMIN 2026-12-06T06:43' │
+│ 16      │ '8c85eef4' │ 'Dr. Sohel' │ 'apollo'         │ 'WEEKLY' │ 3   │ '10:00-13:00' │ 'SUPER_ADMIN 2026-12-06T06:43' │
+│ 17      │ 'f4f552c5' │ 'Dr. Sohel' │ 'apollo'         │ 'WEEKLY' │ 5   │ '10:00-13:00' │ 'SUPER_ADMIN 2026-12-06T06:43' │
+└─────────┴────────────┴─────────────┴──────────────────┴──────────┴─────┴───────────────┴────────────────────────────────┘
+
+[4] Latest appointments:
+┌─────────┬────────────┬─────────────────────┬─────────────┬──────────────────┬──────────────┬───────┬───────────────────┬────────┐
+│ (index) │ id         │ patient             │ doctor      │ clinic           │ date         │ token │ status            │ slot   │
+├─────────┼────────────┼─────────────────────┼─────────────┼──────────────────┼──────────────┼───────┼───────────────────┼────────┤
+│ 0       │ '26b81da6' │ 'Soumya Chatterjee' │ 'Deb da'    │ 'nas diagnostic' │ '2026-12-06' │ 1     │ 'BOOKED'          │ 'none' │
+│ 1       │ 'efe66417' │ 'Injamul'           │ 'Dr. Sohel' │ 'nas diagnostic' │ '2026-12-05' │ -1    │ 'CANCELLED'       │ 'yes'  │
+│ 2       │ 'e05af593' │ 'Injamul'           │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-05' │ 1     │ 'COMPLETED'       │ 'yes'  │
+│ 3       │ 'a35afa4f' │ 'Injamul'           │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-04' │ 2     │ 'BOOKED'          │ 'yes'  │
+│ 4       │ 'e1c90d1a' │ 'Injamul'           │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-04' │ 1     │ 'BOOKED'          │ 'yes'  │
+│ 5       │ '962ff38a' │ 'Injamul'           │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-03' │ 3     │ 'IN_CONSULTATION' │ 'yes'  │
+│ 6       │ '4a8e4299' │ 'Injamul'           │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-03' │ 2     │ 'IN_CONSULTATION' │ 'yes'  │
+│ 7       │ '6634a1cc' │ 'Soumya Chatterjee' │ 'dr. payel' │ 'nas diagnostic' │ '2026-12-03' │ 1     │ 'IN_CONSULTATION' │ 'yes'  │
+└─────────┴────────────┴─────────────────────┴─────────────┴──────────────────┴──────────────┴───────┴───────────────────┴────────┘
