@@ -4,6 +4,7 @@ import './modules/notification/notification.worker';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { initSocket } from './config/socket';
+import { startPrescriptionRetentionScheduler } from './modules/prescription/prescription.cleanup';
 
 dotenv.config();
 
@@ -31,6 +32,7 @@ const startServer = async () => {
         server.listen(PORT, () => {
             console.log(`🚀 Oshud Wala Server running on http://localhost:${PORT}`);
         });
+        startPrescriptionRetentionScheduler();
     } catch (error) {
         console.error('❌ Database connection failed:', error);
         process.exit(1);

@@ -1,7 +1,7 @@
 import { PrescriptionStatus, RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as repo from './prescription.repository';
-import { PRESCRIPTION_CLEANUP_DELAY_MS, schedulePrescriptionImageCleanup } from './prescription.cleanup';
+import { PRESCRIPTION_CLEANUP_DELAY_MS, purgeExpiredPrescriptions, schedulePrescriptionImageCleanup } from './prescription.cleanup';
 import { enqueueNotification, notifyPharmacyAndAdmins } from '../notification/notification.queue';
 
 type Actor = { id: string; role: RoleName };
@@ -123,10 +123,12 @@ export const submitPrescription = async (body: any, actor: Actor) => {
 };
 
 export const getMyPrescriptions = async (patientId: string) => {
+    await purgeExpiredPrescriptions();
     return await repo.listPatientPrescriptions(patientId);
 };
 
 export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor) => {
+    await purgeExpiredPrescriptions();
     const primary = await repo.findPrimaryMedicinePharmacy();
     if (primary && primary.id !== pharmacyId && actor.role !== 'SUPER_ADMIN') {
         return [];
@@ -139,6 +141,7 @@ export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor)
 };
 
 export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
+    await purgeExpiredPrescriptions();
     const primary = await repo.findPrimaryMedicinePharmacy();
 
     if (actor.role === 'SUPER_ADMIN') {
@@ -174,8 +177,11 @@ export const reviewPrescription = async (
         if (!link) throw new ApiError(403, 'You can only review prescriptions for your own pharmacy');
     }
 
-    if (existing.status === 'VERIFIED' || existing.status === 'REJECTED' || existing.status === 'CANCELLED') {
+    if (existing.status === 'VERIFIED' || existing.status === 'CANCELLED') {
         throw new ApiError(400, `Prescription is already ${existing.status}`);
+    }
+    if (existing.status === 'REJECTED' && status === 'REJECTED') {
+        throw new ApiError(400, 'Prescription is already REJECTED');
     }
 
     const cleanReason = rejectionReason ? String(rejectionReason).trim() : null;
