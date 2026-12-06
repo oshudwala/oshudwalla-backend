@@ -166,7 +166,7 @@ export const cancelAppointment = async (appointmentId: string, cancelReason: str
         await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
     }
 
-    if (appointment.status !== 'BOOKED' && appointment.status !== 'CHECKED_IN') {
+    if (appointment.status === 'COMPLETED' || appointment.status === 'CANCELLED' || appointment.status === 'NO_SHOW') {
         throw new ApiError(400, `Cannot cancel an appointment in ${appointment.status} status`);
     }
 
