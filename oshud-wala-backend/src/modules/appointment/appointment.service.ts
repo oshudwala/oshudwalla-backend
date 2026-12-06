@@ -208,8 +208,26 @@ export const updateAppointmentStatus = async (
 
     await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
 
-    if (appointment.status === 'CANCELLED') {
-        throw new ApiError(400, `Appointment is already ${appointment.status}`);
+    // Enforce strict terminal state lock: COMPLETED, CANCELLED, and NO_SHOW can never be modified or cancelled
+    if (
+        appointment.status === 'COMPLETED' ||
+        appointment.status === 'CANCELLED' ||
+        appointment.status === 'NO_SHOW'
+    ) {
+        throw new ApiError(
+            400,
+            `Appointment is already ${appointment.status} and cannot be modified or cancelled`
+        );
+    }
+
+    // Prevent duplicate status transitions
+    if (appointment.status === status) {
+        throw new ApiError(400, `Appointment is already in ${status} status`);
+    }
+
+    // Route cancellation through cancelAppointment so queue shifting & cancellation rules are enforced
+    if (status === 'CANCELLED') {
+        return await cancelAppointment(appointmentId, doctorNotes || 'Cancelled by clinic staff', actor);
     }
 
     const updated = await repo.updateAppointmentStatusTx(appointment, status, doctorNotes, actor);
