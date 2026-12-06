@@ -59,6 +59,8 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
 
         let doctor = null;
 
+        const regNo = doctorData.registrationNumber || `WBMC-${Date.now().toString().slice(-6)}`;
+
         if (user) {
             doctor = await tx.doctor.findUnique({ where: { userId: user.id } });
             if (!doctor) {
@@ -77,7 +79,8 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                         fullName: doctorData.fullName,
                         phone: user.phone,
                         email: user.email,
-                        registrationNumber: doctorData.registrationNumber,
+                        registrationNumber: regNo,
+                        qualifications: doctorData.qualifications ?? null,
                         experienceYears: doctorData.experienceYears || 0,
                         bio: doctorData.bio,
                     },
@@ -91,7 +94,8 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                         fullName: doctorData.fullName,
                         phone: doctorData.phone || null,
                         email: doctorData.email || null,
-                        registrationNumber: doctorData.registrationNumber,
+                        registrationNumber: regNo,
+                        qualifications: doctorData.qualifications ?? null,
                         experienceYears: doctorData.experienceYears || 0,
                         bio: doctorData.bio,
                     },
@@ -99,13 +103,46 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
             }
         }
 
-        const existingSpec = await tx.doctorSpecialization.findFirst({
-            where: { doctorId: doctor.id, specializationId: doctorData.specializationId },
-        });
-        if (!existingSpec) {
-            await tx.doctorSpecialization.create({
-                data: { doctorId: doctor.id, specializationId: doctorData.specializationId },
+        // Resolve all specialization IDs (from IDs array/single + optional names array/comma-separated string)
+        const resolvedSpecIds = new Set<string>();
+        if (Array.isArray(doctorData.specializationIds)) {
+            doctorData.specializationIds.filter(Boolean).forEach((id: string) => resolvedSpecIds.add(id));
+        }
+        if (doctorData.specializationId) {
+            resolvedSpecIds.add(doctorData.specializationId);
+        }
+        const rawSpecNames: string[] = [];
+        if (Array.isArray(doctorData.specializations)) {
+            doctorData.specializations.forEach((s: any) => {
+                if (typeof s === 'string' && s.trim()) rawSpecNames.push(s.trim());
             });
+        }
+        if (typeof doctorData.specialization === 'string' && doctorData.specialization.trim()) {
+            doctorData.specialization
+                .split(',')
+                .map((s: string) => s.trim())
+                .filter(Boolean)
+                .forEach((s: string) => rawSpecNames.push(s));
+        }
+        for (const specName of rawSpecNames) {
+            let specRecord = await tx.specialization.findFirst({
+                where: { name: { equals: specName, mode: 'insensitive' } },
+            });
+            if (!specRecord) {
+                specRecord = await tx.specialization.create({ data: { name: specName } });
+            }
+            resolvedSpecIds.add(specRecord.id);
+        }
+
+        for (const specId of resolvedSpecIds) {
+            const existingSpec = await tx.doctorSpecialization.findFirst({
+                where: { doctorId: doctor.id, specializationId: specId },
+            });
+            if (!existingSpec) {
+                await tx.doctorSpecialization.create({
+                    data: { doctorId: doctor.id, specializationId: specId },
+                });
+            }
         }
 
         const existingPharmacyLink = await tx.pharmacyDoctor.findFirst({
@@ -163,6 +200,19 @@ export const findPharmacyById = (id: string) =>
 export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
     prisma.pharmacyStaff.findFirst({
         where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true },
+    });
+
+export const findStaffAccessToDoctor = (userId: string, doctorId: string) =>
+    prisma.pharmacyStaff.findFirst({
+        where: {
+            userId,
+            isActive: true,
+            pharmacy: {
+                doctors: {
+                    some: { doctorId, isActive: true },
+                },
+            },
+        },
     });
 
 export const countSpecializations = (ids: string[]) =>

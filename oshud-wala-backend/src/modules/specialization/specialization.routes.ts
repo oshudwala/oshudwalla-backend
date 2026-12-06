@@ -9,7 +9,7 @@ const router = Router();
 // Dropdown-e dekhanor jonno shobai fetch korte parbe
 router.get('/', authenticate, getSpecializations);
 
-// SUDHU SUPER_ADMIN notun specialization toiri korte parbe
-router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), validate(createSpecializationSchema), createSpecialization);
+// Admin, Pharmacy & Receptionist can add custom specializations if needed
+router.post('/', authenticate, authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(createSpecializationSchema), createSpecialization);
 
 export default router;

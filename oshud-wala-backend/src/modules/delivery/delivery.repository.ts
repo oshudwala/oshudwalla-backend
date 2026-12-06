@@ -470,34 +470,50 @@ export const getOrderPickupQr = async (orderId: string, actor: Actor) => {
     };
 };
 
-const mapOrderPickupDetails = (order: any) => ({
-    id: order.id,
-    orderNumber: order.orderNumber,
-    status: 'OUT_FOR_DELIVERY',
-    totalAmount: Number(order.totalPaise || 0) / 100,
-    total: Number(order.totalPaise || 0) / 100,
-    paymentMethod: (order.deliveryAddress as any)?.paymentMethod || order.paymentMethod || 'COD',
-    paymentStatus: order.paymentStatus,
-    customerName: (order.deliveryAddress as any)?.fullName || order.patient?.fullName || 'Customer',
-    customerPhone: (order.deliveryAddress as any)?.phone || order.patient?.phone || '',
-    deliveryAddress: [(order.deliveryAddress as any)?.line1, (order.deliveryAddress as any)?.area, (order.deliveryAddress as any)?.city, (order.deliveryAddress as any)?.pincode].filter(Boolean).join(', ') || 'Customer Delivery Address',
-    area: (order.deliveryAddress as any)?.area || 'Kolkata Central',
-    landmark: (order.deliveryAddress as any)?.landmark || '',
-    pharmacyName: order.pharmacy?.name || 'Fulfillment Pharmacy',
-    pharmacyPhone: order.pharmacy?.phone || '',
-    pharmacyAddress: [(order.pharmacy as any)?.line1, (order.pharmacy as any)?.city].filter(Boolean).join(', ') || 'Dispensary Hub',
-    items: (order.items || []).map((it: any) => ({
-        id: it.id,
-        name: it.nameSnapshot || it.name || 'Prescription Medicine',
-        nameSnapshot: it.nameSnapshot || it.name || 'Prescription Medicine',
-        quantity: it.quantity || 1,
-        qty: it.quantity || 1,
-        unitPrice: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
-        price: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
-        lineTotal: Number(it.lineTotalPaise || (Number(it.unitPricePaise || it.mrpPaise || 0) * (it.quantity || 1))) / 100,
-        requiresPrescription: Boolean(it.requiresPrescription),
-    })),
-});
+const mapOrderPickupDetails = (order: any) => {
+    const addr = (order.deliveryAddress as any) || {};
+    const parts = [
+        addr.line1,
+        addr.line2 && addr.line2 !== addr.area ? addr.line2 : '',
+        addr.area,
+        addr.city,
+        addr.state,
+    ].filter(Boolean);
+    const formattedAddress =
+        parts.join(', ') + (addr.pincode ? (parts.length ? ` - ${addr.pincode}` : addr.pincode) : '');
+
+    return {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        status: 'OUT_FOR_DELIVERY',
+        totalAmount: Number(order.totalPaise || 0) / 100,
+        total: Number(order.totalPaise || 0) / 100,
+        paymentMethod: addr.paymentMethod || order.paymentMethod || 'COD',
+        paymentStatus: order.paymentStatus,
+        customerName: addr.fullName || order.patient?.fullName || 'Customer',
+        customerPhone: addr.phone || order.patient?.phone || '',
+        deliveryAddress: formattedAddress || 'Customer Delivery Address',
+        area: addr.area || addr.line2 || addr.city || '',
+        landmark: addr.landmark || '',
+        city: addr.city || '',
+        state: addr.state || '',
+        pincode: addr.pincode || '',
+        pharmacyName: order.pharmacy?.name || 'Fulfillment Pharmacy',
+        pharmacyPhone: order.pharmacy?.phone || '',
+        pharmacyAddress: [(order.pharmacy as any)?.line1, (order.pharmacy as any)?.city].filter(Boolean).join(', ') || 'Dispensary Hub',
+        items: (order.items || []).map((it: any) => ({
+            id: it.id,
+            name: it.nameSnapshot || it.name || 'Prescription Medicine',
+            nameSnapshot: it.nameSnapshot || it.name || 'Prescription Medicine',
+            quantity: it.quantity || 1,
+            qty: it.quantity || 1,
+            unitPrice: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
+            price: Number(it.unitPricePaise || it.mrpPaise || 0) / 100,
+            lineTotal: Number(it.lineTotalPaise || (Number(it.unitPricePaise || it.mrpPaise || 0) * (it.quantity || 1))) / 100,
+            requiresPrescription: Boolean(it.requiresPrescription),
+        })),
+    };
+};
 
 export const scanPickupQrTx = (qrToken: string, riderId: string, actor: Actor) =>
     prisma.$transaction(

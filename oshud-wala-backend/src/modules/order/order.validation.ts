@@ -45,7 +45,12 @@ export const createWalkInOrderSchema = z.object({
         deliveryType: z.enum(['DELIVERY', 'PICKUP']).default('DELIVERY').optional(),
         prescriptionId: z.string().trim().optional().nullable(),
         address: z.string().trim().max(300).optional().nullable(),
-        area: z.string().trim().max(100).optional().nullable(),
+        line1: z.string().trim().max(300).optional().nullable(),
+        line2: z.string().trim().max(200).optional().nullable(),
+        area: z.string().trim().max(150).optional().nullable(),
+        landmark: z.string().trim().max(200).optional().nullable(),
+        city: z.string().trim().max(100).optional().nullable(),
+        state: z.string().trim().max(100).optional().nullable(),
         pincode: z.string().trim().max(20).optional().nullable(),
         items: z.array(
             z.object({

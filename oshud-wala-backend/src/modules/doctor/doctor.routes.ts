@@ -38,7 +38,7 @@ router.post('/onboard', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'
 router.post('/assign', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(assignDoctorSchema), assignDoctor);
 router.patch('/assign/:assignmentId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateAssignmentStatusSchema), updateAssignmentStatus);
 
-// Single global doctor profile update
-router.put('/:id', authorizeRoles('SUPER_ADMIN'), validate(updateGlobalDoctorSchema), updateGlobalDoctor);
+// Single doctor profile update (Admin or linked Pharmacy/Clinic Receptionist)
+router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateGlobalDoctorSchema), updateGlobalDoctor);
 
 export default router;

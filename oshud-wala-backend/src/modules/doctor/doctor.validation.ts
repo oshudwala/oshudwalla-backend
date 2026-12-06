@@ -6,15 +6,30 @@ export const addDoctorSchema = z.object({
         phone: z.string().min(10, "Valid phone number is required").optional().nullable(),
         email: z.string().email("Invalid email").optional().nullable(),
         fullName: z.string().min(2, "Doctor's full name is required"),
-        specializationId: z.string().uuid("Valid Specialization ID is required"),
-        registrationNumber: z.string().min(2, "Medical Registration Number is required"),
+        specializationId: z.string().uuid("Valid Specialization ID is required").optional(),
+        specializationIds: z.array(z.string().uuid("Invalid specializationId")).min(1).max(10).optional(),
+        specialization: z.string().trim().min(1).max(500).optional(),
+        specializations: z.array(z.string().trim().min(1).max(120)).min(1).max(10).optional(),
+        registrationNumber: z.string().min(2, "Medical Registration Number is required").optional().nullable(),
+        qualifications: z.string().max(200).optional().nullable(),
         experienceYears: z.number().min(0, "Experience years cannot be negative").optional(),
         consultationFeePaise: z.number().min(0).default(0),
         bio: z.string().optional(),
     }).refine((data) => data.phone || data.email, {
         message: "Either a valid phone number or an email must be provided",
         path: ["phone"],
-    }),
+    }).refine(
+        (data) => Boolean(
+            (data.specializationIds && data.specializationIds.length > 0) ||
+            data.specializationId ||
+            (data.specializations && data.specializations.length > 0) ||
+            data.specialization
+        ),
+        {
+            message: "At least one specialization is required",
+            path: ["specializationIds"],
+        }
+    ),
 });
 
 export const createGlobalDoctorSchema = z.object({

@@ -506,6 +506,7 @@ export const placeOrderFromCartTx = (
 
             return {
                 ...order,
+                address: formatOrderAddressString(order.deliveryAddress),
                 deliveryOtp,
                 packagingFee: packagingFeePaise / 100,
                 packageFee: packagingFeePaise / 100,
@@ -522,6 +523,26 @@ export const placeOrderFromCartTx = (
         },
         { maxWait: 10000, timeout: 30000 }
     );
+
+const formatOrderAddressString = (addr: any): string => {
+    if (!addr || typeof addr !== 'object') return 'Saved Address';
+    const line1 = String(addr.line1 || '').trim();
+    const line2 = String(addr.line2 || '').trim();
+    const area = String(addr.area || '').trim();
+    const city = String(addr.city || '').trim();
+    const state = String(addr.state || '').trim();
+    const pincode = String(addr.pincode || '').trim();
+    const parts = [
+        line1,
+        line2 && line2.toLowerCase() !== area.toLowerCase() ? line2 : '',
+        area,
+        city,
+        state,
+    ].filter(Boolean);
+    const base = parts.join(', ');
+    if (base && pincode) return `${base} - ${pincode}`;
+    return base || pincode || line1 || 'Saved Address';
+};
 
 export const formatSingleOrder = (o: any) => {
     let otp = (o.deliveryAddress as any)?.deliveryOtp;
@@ -727,12 +748,14 @@ export const formatSingleOrder = (o: any) => {
         prescriptionId: o.prescriptionId || o.prescription?.id || null,
         prescription: o.prescription || null,
         hasPrescription: Boolean(o.prescriptionId || o.prescription || (o.items || []).some((it: any) => it.requiresPrescription || it.product?.requiresPrescription)),
-        address:
-            [addr.line1, addr.area, addr.city, addr.pincode].filter(Boolean).join(', ') ||
-            addr.line1 ||
-            'Saved Address',
+        address: formatOrderAddressString(addr),
+        line1: addr.line1 || '',
+        line2: addr.line2 || '',
         area: addr.area || '',
         landmark: addr.landmark || '',
+        city: addr.city || '',
+        state: addr.state || '',
+        pincode: addr.pincode || '',
         pharmacyId: o.pharmacyId || o.pharmacy?.id,
         pharmacy: o.pharmacy,
         pharmacyName: o.pharmacy?.name || 'Licensed Partner Pharmacy',
@@ -1094,6 +1117,49 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
             );
 
             const initialStatus = body.status === 'READY_FOR_PICKUP' ? 'READY_FOR_PICKUP' : 'PREPARING';
+            const isPickup = body.deliveryType === 'PICKUP';
+            const addrLine1 = String(
+                body.line1 || body.address || (isPickup ? 'Counter Pickup' : 'Home Delivery Address')
+            ).trim();
+            const addrLine2 = String(body.line2 || '').trim();
+            const addrArea = String(body.area || addrLine2 || (isPickup ? 'In-Store Counter' : '')).trim();
+            const addrLandmark = String(body.landmark || '').trim();
+            const addrCity = String(body.city || '').trim();
+            const addrState = String(body.state || '').trim();
+            const addrPincode = String(body.pincode || '').trim();
+
+            let linkedAddressId: string | undefined = undefined;
+            if (!isPickup && addrLine1 && addrLine1 !== 'Home Delivery Address' && addrCity && addrPincode) {
+                const existingAddress = await tx.address.findFirst({
+                    where: {
+                        userId: patient.id,
+                        line1: addrLine1,
+                        pincode: addrPincode,
+                        deletedAt: null,
+                    },
+                    select: { id: true },
+                });
+                if (existingAddress) {
+                    linkedAddressId = existingAddress.id;
+                } else {
+                    const savedAddr = await tx.address.create({
+                        data: {
+                            userId: patient.id,
+                            label: 'Walk-in Delivery',
+                            fullName: body.customerName,
+                            phone: cleanPhone,
+                            line1: addrLine1,
+                            line2: addrLine2 || addrArea || null,
+                            landmark: addrLandmark || null,
+                            city: addrCity,
+                            state: addrState || 'West Bengal',
+                            pincode: addrPincode,
+                        },
+                        select: { id: true },
+                    });
+                    linkedAddressId = savedAddr.id;
+                }
+            }
 
             const order = await tx.order.create({
                 data: {
@@ -1101,17 +1167,17 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                     patientId: patient.id,
                     pharmacyId: targetPharmacyId,
                     prescriptionId: linkedPrescriptionId,
+                    ...(linkedAddressId ? { addressId: linkedAddressId } : {}),
                     deliveryAddress: {
                         fullName: body.customerName,
                         phone: cleanPhone,
-                        line1:
-                            body.address ||
-                            (body.deliveryType === 'PICKUP'
-                                ? 'Counter Pickup'
-                                : 'Home Delivery Address'),
-                        area: body.area || 'City Centre',
-                        city: 'Kolkata',
-                        pincode: body.pincode || '',
+                        line1: addrLine1,
+                        line2: addrLine2,
+                        area: addrArea,
+                        landmark: addrLandmark,
+                        city: addrCity,
+                        state: addrState,
+                        pincode: addrPincode,
                         deliveryType: body.deliveryType,
                         discountType: body.discountType || 'PERCENT',
                         discountValue: body.discountValue || 0,
@@ -1178,6 +1244,7 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
 
             return {
                 ...order,
+                address: formatOrderAddressString(order.deliveryAddress),
                 deliveryOtp,
                 packagingFee: packagingFeePaise / 100,
                 packageFee: packagingFeePaise / 100,

@@ -65,6 +65,13 @@ export const updateGlobalDoctor = async (id: string, body: any, actor: Actor) =>
     const existing = await doctorRepo.findDoctorById(id);
     if (!existing) throw new ApiError(404, 'Doctor not found');
 
+    if (actor.role !== 'SUPER_ADMIN') {
+        const staffAccess = await doctorRepo.findStaffAccessToDoctor(actor.id, id);
+        if (!staffAccess) {
+            throw new ApiError(403, 'You can only update doctors practicing at your clinic/pharmacy');
+        }
+    }
+
     let uniqueSpecIds: string[] | undefined;
     if (body.specializationIds !== undefined) {
         uniqueSpecIds = Array.from(new Set<string>(body.specializationIds));
