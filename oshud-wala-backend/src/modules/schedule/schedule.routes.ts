@@ -24,4 +24,6 @@ router.post('/exceptions', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONI
 router.post('/generate-slots', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(generateSlotsSchema), c.generateSlots);
 router.patch('/slots/:slotId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(updateSlotStatusSchema), c.updateSlotStatus);
 
+router.delete('/:scheduleId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), c.deleteSchedule);
+
 export default router;
