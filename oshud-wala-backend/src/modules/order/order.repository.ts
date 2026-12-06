@@ -143,9 +143,7 @@ export const findOrderWithDetails = async (id: string) => {
                 take: 1,
             },
             history: {
-                where: { toStatus: 'CANCELLED' },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
+                orderBy: { createdAt: 'asc' },
             },
         },
     });
@@ -575,6 +573,24 @@ const formatOrderAddressString = (addr: any): string => {
     return base || pincode || line1 || '';
 };
 
+const formatTimeIST = (dt: any): string => {
+    if (!dt) return '';
+    const d = new Date(dt);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+        timeZone: 'Asia/Kolkata',
+    });
+};
+
+const getHistoryTimestamp = (history: any[], statuses: string[]): any => {
+    if (!Array.isArray(history)) return null;
+    const match = history.find((h: any) => statuses.includes(h.toStatus));
+    return match?.createdAt || null;
+};
+
 export const formatSingleOrder = (o: any) => {
     let otp = (o.deliveryAddress as any)?.deliveryOtp;
     if (!otp && o.deliveryOtps && o.deliveryOtps.length > 0) {
@@ -708,7 +724,7 @@ export const formatSingleOrder = (o: any) => {
     const rank = isCancelled ? 0 : (STATUS_RANK[o.status] || 1);
 
     const cancelHistoryEntry = Array.isArray(o.history)
-        ? o.history.find((h: any) => h.toStatus === 'CANCELLED') || o.history[0]
+        ? [...o.history].reverse().find((h: any) => h.toStatus === 'CANCELLED' || h.toStatus === 'REJECTED') || null
         : null;
     const cancelledByRole =
         o.status === 'CANCELLED'
@@ -740,6 +756,11 @@ export const formatSingleOrder = (o: any) => {
         cancelledByName,
         placedAt: o.placedAt,
         createdAt: o.placedAt,
+        acceptedAt: o.acceptedAt || getHistoryTimestamp(o.history, ['ACCEPTED', 'PREPARING']) || null,
+        readyAt: o.readyAt || getHistoryTimestamp(o.history, ['READY_FOR_PICKUP']) || null,
+        assignedAt: o.delivery?.assignedAt || getHistoryTimestamp(o.history, ['RIDER_ASSIGNED']) || null,
+        pickedUpAt: o.delivery?.pickedUpAt || getHistoryTimestamp(o.history, ['OUT_FOR_DELIVERY', 'PICKED_UP']) || null,
+        deliveredAt: o.deliveredAt || o.delivery?.deliveredAt || getHistoryTimestamp(o.history, ['DELIVERED']) || null,
         total,
         subtotal,
         deliveryFee,
@@ -842,71 +863,81 @@ export const formatSingleOrder = (o: any) => {
                 image: it.product?.imageUrls?.[0] || null,
             };
         }),
-        timeline: isCancelled
-            ? [
-                  {
-                      status: o.prescriptionId
-                          ? 'Prescription Uploaded & Order Created'
-                          : 'Order Placed & Confirmed',
-                      time: new Date(o.placedAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                      }),
-                      completed: true,
-                  },
-                  {
-                      status: o.status === 'REJECTED' ? 'Order Rejected' : 'Order Cancelled',
-                      time: o.cancelledAt
-                          ? new Date(o.cancelledAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                            })
-                          : 'Cancelled',
-                      completed: true,
-                  },
-              ]
-            : [
-                  {
-                      status: o.prescriptionId
-                          ? 'Prescription Uploaded & Order Created'
-                          : 'Order Placed & Confirmed',
-                      time: new Date(o.placedAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                      }),
-                      completed: rank >= 1,
-                  },
-                  {
-                      status: 'Pharmacy Approved & Preparing',
-                      time: rank >= 2 ? 'Completed' : 'In Review',
-                      completed: rank >= 2,
-                  },
-                  {
-                      status: 'Packed & Ready for Pickup',
-                      time: rank >= 3 ? 'Packed' : 'Pending',
-                      completed: rank >= 3,
-                  },
-                  {
-                      status: 'Rider Assigned',
-                      time:
-                          rank >= 4
-                              ? assignedRider?.name
-                                  ? `Assigned: ${assignedRider.name}`
-                                  : 'Assigned'
-                              : 'Pending',
-                      completed: rank >= 4,
-                  },
-                  {
-                      status: 'Picked Up & Out for Delivery',
-                      time: rank >= 5 ? 'On the Way' : 'Pending',
-                      completed: rank >= 5,
-                  },
-                  {
-                      status: 'Delivered (OTP Verified)',
-                      time: rank >= 6 ? 'Delivered' : 'Pending',
-                      completed: rank >= 6,
-                  },
-              ],
+        timeline: (() => {
+            const history = Array.isArray(o.history) ? o.history : [];
+            const placedTs = o.placedAt || o.createdAt || null;
+            const acceptedTs = o.acceptedAt || getHistoryTimestamp(history, ['ACCEPTED', 'PREPARING']) || null;
+            const readyTs = o.readyAt || getHistoryTimestamp(history, ['READY_FOR_PICKUP']) || null;
+            const assignedTs = o.delivery?.assignedAt || getHistoryTimestamp(history, ['RIDER_ASSIGNED']) || null;
+            const pickedUpTs = o.delivery?.pickedUpAt || getHistoryTimestamp(history, ['OUT_FOR_DELIVERY', 'PICKED_UP']) || null;
+            const deliveredTs = o.deliveredAt || o.delivery?.deliveredAt || getHistoryTimestamp(history, ['DELIVERED']) || null;
+            const cancelledTs = o.cancelledAt || cancelHistoryEntry?.createdAt || null;
+
+            if (isCancelled) {
+                return [
+                    {
+                        status: o.prescriptionId
+                            ? 'Prescription Uploaded & Order Created'
+                            : 'Order Placed & Confirmed',
+                        timestamp: placedTs,
+                        time: formatTimeIST(placedTs) || 'Placed',
+                        completed: true,
+                    },
+                    {
+                        status: o.status === 'REJECTED' ? 'Order Rejected' : 'Order Cancelled',
+                        timestamp: cancelledTs,
+                        time: formatTimeIST(cancelledTs) || 'Cancelled',
+                        completed: true,
+                    },
+                ];
+            }
+
+            return [
+                {
+                    status: o.prescriptionId
+                        ? 'Prescription Uploaded & Order Created'
+                        : 'Order Placed & Confirmed',
+                    timestamp: placedTs,
+                    time: formatTimeIST(placedTs) || 'Placed',
+                    completed: rank >= 1,
+                },
+                {
+                    status: 'Pharmacy Approved & Preparing',
+                    timestamp: rank >= 2 ? acceptedTs : null,
+                    time: rank >= 2 ? (formatTimeIST(acceptedTs) || 'Completed') : 'In Review',
+                    completed: rank >= 2,
+                },
+                {
+                    status: 'Packed & Ready for Pickup',
+                    timestamp: rank >= 3 ? readyTs : null,
+                    time: rank >= 3 ? (formatTimeIST(readyTs) || 'Packed') : 'Pending',
+                    completed: rank >= 3,
+                },
+                {
+                    status: 'Rider Assigned',
+                    timestamp: rank >= 4 ? assignedTs : null,
+                    time:
+                        rank >= 4
+                            ? [formatTimeIST(assignedTs), assignedRider?.name ? `(${assignedRider.name})` : '']
+                                  .filter(Boolean)
+                                  .join(' ') || 'Assigned'
+                            : 'Pending',
+                    completed: rank >= 4,
+                },
+                {
+                    status: 'Picked Up & Out for Delivery',
+                    timestamp: rank >= 5 ? pickedUpTs : null,
+                    time: rank >= 5 ? (formatTimeIST(pickedUpTs) || 'On the Way') : 'Pending',
+                    completed: rank >= 5,
+                },
+                {
+                    status: 'Delivered (OTP Verified)',
+                    timestamp: rank >= 6 ? deliveredTs : null,
+                    time: rank >= 6 ? (formatTimeIST(deliveredTs) || 'Delivered') : 'Pending',
+                    completed: rank >= 6,
+                },
+            ];
+        })(),
     };
 };
 
@@ -960,9 +991,7 @@ export const listPatientOrders = async (patientId: string) => {
                 take: 1,
             },
             history: {
-                where: { toStatus: 'CANCELLED' },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
+                orderBy: { createdAt: 'asc' },
             },
         },
     });
@@ -999,9 +1028,7 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
                 take: 1,
             },
             history: {
-                where: { toStatus: 'CANCELLED' },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
+                orderBy: { createdAt: 'asc' },
             },
         },
     });
@@ -1034,9 +1061,7 @@ export const listAllOrders = async () => {
                 take: 1,
             },
             history: {
-                where: { toStatus: 'CANCELLED' },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
+                orderBy: { createdAt: 'asc' },
             },
         },
     });

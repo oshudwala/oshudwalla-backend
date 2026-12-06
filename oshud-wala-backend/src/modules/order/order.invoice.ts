@@ -14,9 +14,22 @@ export const generateInvoicePdf = (order: any, res: Response) => {
     doc.fillColor('#047857').fontSize(10).font('Helvetica-Bold').text('HEALTHCARE COMMERCE & PHARMACY NETWORK', 40, 65);
     doc.fillColor('#6b7280').fontSize(9).font('Helvetica').text('Government Licensed Retail & Prescription Delivery', 40, 78);
 
+    const placedRaw = order.placedAt || order.createdAt;
+    const formattedDateStr = placedRaw
+        ? new Date(placedRaw).toLocaleString('en-IN', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: true,
+              timeZone: 'Asia/Kolkata',
+          })
+        : '';
+
     doc.fillColor('#111827').fontSize(16).font('Helvetica-Bold').text('TAX INVOICE / RETAIL BILL', 340, 40, { align: 'right' });
     doc.fillColor('#374151').fontSize(10).font('Helvetica-Bold').text(`Order #: ${order.orderNumber}`, 340, 62, { align: 'right' });
-    doc.fillColor('#6b7280').fontSize(9).font('Helvetica').text(`Date: ${new Date(order.placedAt || order.createdAt).toLocaleString('en-IN')}`, 340, 76, { align: 'right' });
+    doc.fillColor('#6b7280').fontSize(9).font('Helvetica').text(`Date: ${formattedDateStr}`, 340, 76, { align: 'right' });
     doc.fillColor('#065f46').fontSize(9).font('Helvetica-Bold').text(`Payment: ${order.paymentMethod || 'COD'} (${order.paymentStatus || 'PAID'})`, 340, 90, { align: 'right' });
 
     doc.moveTo(40, 110).lineTo(555, 110).strokeColor('#e5e7eb').lineWidth(1).stroke();
