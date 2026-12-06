@@ -41,7 +41,7 @@ export const createOrderSchema = z.object({
 export const createWalkInOrderSchema = z.object({
     body: z.object({
         customerName: z.string().trim().min(1).max(120),
-        customerPhone: z.string().trim().min(7).max(20),
+        customerPhone: z.string().trim().max(20).optional().nullable(),
         deliveryType: z.enum(['DELIVERY', 'PICKUP']).default('DELIVERY').optional(),
         prescriptionId: z.string().trim().optional().nullable(),
         address: z.string().trim().max(300).optional().nullable(),

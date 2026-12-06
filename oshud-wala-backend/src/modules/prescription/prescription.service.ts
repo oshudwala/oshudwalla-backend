@@ -6,6 +6,45 @@ import { enqueueNotification, notifyPharmacyAndAdmins } from '../notification/no
 
 type Actor = { id: string; role: RoleName };
 
+const normalizePrescriptionDeliveryAddress = (body: any, patientUser: any) => {
+    const rawObj =
+        body.deliveryAddress && typeof body.deliveryAddress === 'object'
+            ? body.deliveryAddress
+            : null;
+    const rawStr =
+        typeof body.deliveryAddress === 'string'
+            ? body.deliveryAddress.trim()
+            : typeof body.address === 'string'
+            ? body.address.trim()
+            : '';
+
+    const line1 = String(rawObj?.line1 || body.line1 || rawStr || '').trim();
+    const line2 = String(rawObj?.line2 || body.line2 || '').trim();
+    const area = String(rawObj?.area || body.area || '').trim();
+    const landmark = String(rawObj?.landmark || body.landmark || '').trim();
+    const city = String(rawObj?.city || body.city || '').trim();
+    const state = String(rawObj?.state || body.state || '').trim();
+    const pincode = String(rawObj?.pincode || body.pincode || '').trim();
+    const fullName = String(rawObj?.fullName || body.fullName || patientUser?.fullName || '').trim();
+    const phone = String(rawObj?.phone || body.phone || patientUser?.phone || '').trim();
+
+    if (!line1 && !area && !city && !pincode) {
+        return null;
+    }
+
+    return {
+        fullName,
+        phone,
+        line1,
+        line2,
+        area,
+        landmark,
+        city,
+        state,
+        pincode,
+    };
+};
+
 export const submitPrescription = async (body: any, actor: Actor) => {
     try {
         let targetPharmacyId = body.pharmacyId || null;
@@ -19,9 +58,12 @@ export const submitPrescription = async (body: any, actor: Actor) => {
             targetPharmacyId = primary.id;
         }
 
+        const patientUser = await repo.findUserSummary(actor.id);
+        const deliveryAddress = normalizePrescriptionDeliveryAddress(body, patientUser);
+
         const expiresAt = new Date(Date.now() + PRESCRIPTION_CLEANUP_DELAY_MS);
 
-        // Step 1: Save to PostgreSQL first (with Cloudinary file links)
+        // Step 1: Save to PostgreSQL first (with Cloudinary file links & delivery address)
         const created = await repo.createPrescriptionTx(
             actor.id,
             targetPharmacyId,
@@ -29,7 +71,8 @@ export const submitPrescription = async (body: any, actor: Actor) => {
             body.patientNote ? String(body.patientNote).trim() : (body.notes ? String(body.notes).trim() : null),
             body.files,
             expiresAt,
-            actor
+            actor,
+            deliveryAddress
         );
 
         // Step 2: Schedule Cloudinary photo auto-deletion after 48 hours (non-blocking)

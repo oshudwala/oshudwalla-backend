@@ -108,6 +108,16 @@ export const autoUploadPrescriptionFiles = () => {
                     if (req.body.patientNote === '' || req.body.patientNote === 'null') {
                         req.body.patientNote = null;
                     }
+                    if (typeof req.body.deliveryAddress === 'string') {
+                        const rawAddr = req.body.deliveryAddress.trim();
+                        if (!rawAddr || rawAddr === 'null' || rawAddr === 'undefined') {
+                            delete req.body.deliveryAddress;
+                        } else if (rawAddr.startsWith('{') && rawAddr.endsWith('}')) {
+                            try {
+                                req.body.deliveryAddress = JSON.parse(rawAddr);
+                            } catch {}
+                        }
+                    }
                 }
 
                 if (incomingFiles.length > 0) {

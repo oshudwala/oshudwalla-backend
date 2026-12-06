@@ -6,6 +6,24 @@ import { calculateOrderBill, calcPlatformFeePaise } from '../billing/billing.ser
 import { decryptOtp } from '../delivery/delivery.crypto';
 import { processFirstOrderReferralAndBonusTx } from '../referral/referral.repository';
 import { hydratePharmacyRegFields } from '../pharmacy/pharmacy.repository';
+import { hydratePrescriptionAddresses } from '../prescription/prescription.repository';
+
+const sanitizeNonDemoAddrField = (val: any): string => {
+    const str = String(val || '').trim();
+    if (!str) return '';
+    const lower = str.toLowerCase();
+    if (
+        lower === 'home delivery address' ||
+        lower === 'home delivery address (provided by patient)' ||
+        lower === 'direct delivery address' ||
+        lower === 'direct patient delivery address' ||
+        lower === 'kolkata central & suburban' ||
+        lower === 'registered delivery address'
+    ) {
+        return '';
+    }
+    return str;
+};
 
 const hydrateOrderPharmacies = async (orders: any[]) => {
     const pharms = orders.map((o) => o?.pharmacy).filter(Boolean);
@@ -44,6 +62,17 @@ const hydrateOrderPharmacies = async (orders: any[]) => {
                 _cancelledByName: actorUser?.fullName || null,
             };
         });
+    }
+
+    const rxs = result.map((o) => o?.prescription).filter(Boolean);
+    if (rxs.length > 0) {
+        const hydratedRxs = await hydratePrescriptionAddresses(rxs);
+        const rxById = new Map(hydratedRxs.map((r: any) => [r.id, r]));
+        result = result.map((o) =>
+            o?.prescription?.id
+                ? { ...o, prescription: rxById.get(o.prescription.id) || o.prescription }
+                : o
+        );
     }
 
     return result;
@@ -525,10 +554,11 @@ export const placeOrderFromCartTx = (
     );
 
 const formatOrderAddressString = (addr: any): string => {
-    if (!addr || typeof addr !== 'object') return 'Saved Address';
+    if (!addr || typeof addr !== 'object') return '';
     const line1 = String(addr.line1 || '').trim();
     const line2 = String(addr.line2 || '').trim();
     const area = String(addr.area || '').trim();
+    const landmark = String(addr.landmark || '').trim();
     const city = String(addr.city || '').trim();
     const state = String(addr.state || '').trim();
     const pincode = String(addr.pincode || '').trim();
@@ -536,12 +566,13 @@ const formatOrderAddressString = (addr: any): string => {
         line1,
         line2 && line2.toLowerCase() !== area.toLowerCase() ? line2 : '',
         area,
+        landmark ? `Near ${landmark}` : '',
         city,
         state,
     ].filter(Boolean);
     const base = parts.join(', ');
     if (base && pincode) return `${base} - ${pincode}`;
-    return base || pincode || line1 || 'Saved Address';
+    return base || pincode || line1 || '';
 };
 
 export const formatSingleOrder = (o: any) => {
@@ -748,14 +779,14 @@ export const formatSingleOrder = (o: any) => {
         prescriptionId: o.prescriptionId || o.prescription?.id || null,
         prescription: o.prescription || null,
         hasPrescription: Boolean(o.prescriptionId || o.prescription || (o.items || []).some((it: any) => it.requiresPrescription || it.product?.requiresPrescription)),
-        address: formatOrderAddressString(addr),
-        line1: addr.line1 || '',
-        line2: addr.line2 || '',
-        area: addr.area || '',
-        landmark: addr.landmark || '',
-        city: addr.city || '',
-        state: addr.state || '',
-        pincode: addr.pincode || '',
+        address: formatOrderAddressString(addr) || formatOrderAddressString(o.prescription?.deliveryAddress),
+        line1: addr.line1 || o.prescription?.deliveryAddress?.line1 || '',
+        line2: addr.line2 || o.prescription?.deliveryAddress?.line2 || '',
+        area: addr.area || o.prescription?.deliveryAddress?.area || '',
+        landmark: addr.landmark || o.prescription?.deliveryAddress?.landmark || '',
+        city: addr.city || o.prescription?.deliveryAddress?.city || '',
+        state: addr.state || o.prescription?.deliveryAddress?.state || '',
+        pincode: addr.pincode || o.prescription?.deliveryAddress?.pincode || '',
         pharmacyId: o.pharmacyId || o.pharmacy?.id,
         pharmacy: o.pharmacy,
         pharmacyName: o.pharmacy?.name || 'Licensed Partner Pharmacy',
@@ -1038,14 +1069,35 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                 targetPharmacyId = primary.id;
             }
 
-            const cleanPhone = String(body.customerPhone).trim().replace(/[^0-9]/g, '');
-            let patient = await tx.user.findFirst({ where: { phone: cleanPhone } });
+            let linkedPrescriptionId: string | undefined = undefined;
+            let rxAddr: Record<string, any> | null = null;
+            let rxPatientId: string | null = null;
+            if (body.prescriptionId && isUuid(body.prescriptionId)) {
+                const rx = await tx.prescription.findUnique({ where: { id: body.prescriptionId } });
+                if (rx) {
+                    linkedPrescriptionId = rx.id;
+                    rxPatientId = rx.patientId;
+                    const [hydratedRx] = await hydratePrescriptionAddresses([rx as any]);
+                    const rawRxAddr = hydratedRx?.deliveryAddress;
+                    if (rawRxAddr && typeof rawRxAddr === 'object') {
+                        rxAddr = rawRxAddr as Record<string, any>;
+                    }
+                }
+            }
+
+            const cleanPhone = String(body.customerPhone || rxAddr?.phone || '').trim().replace(/[^0-9]/g, '');
+            let patient = rxPatientId
+                ? await tx.user.findUnique({ where: { id: rxPatientId } })
+                : null;
+            if (!patient && cleanPhone) {
+                patient = await tx.user.findFirst({ where: { phone: cleanPhone } });
+            }
             if (!patient) {
                 const patientRole = await tx.role.findFirst({ where: { name: 'PATIENT' } });
                 patient = await tx.user.create({
                     data: {
-                        fullName: body.customerName,
-                        phone: cleanPhone,
+                        fullName: body.customerName || rxAddr?.fullName || 'Patient',
+                        phone: cleanPhone || `9${Date.now().toString().slice(-9)}`,
                         roleId: patientRole?.id || '',
                         passwordHash: crypto.randomBytes(32).toString('hex'),
                     },
@@ -1088,12 +1140,6 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                 });
             }
 
-            let linkedPrescriptionId: string | undefined = undefined;
-            if (body.prescriptionId && isUuid(body.prescriptionId)) {
-                const rx = await tx.prescription.findUnique({ where: { id: body.prescriptionId } });
-                if (rx) linkedPrescriptionId = rx.id;
-            }
-
             const orderItemsData = await Promise.all(
                 body.items.map(async (it: any) => {
                     let finalProductId = fallbackProduct!.id;
@@ -1118,18 +1164,22 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
 
             const initialStatus = body.status === 'READY_FOR_PICKUP' ? 'READY_FOR_PICKUP' : 'PREPARING';
             const isPickup = body.deliveryType === 'PICKUP';
-            const addrLine1 = String(
-                body.line1 || body.address || (isPickup ? 'Counter Pickup' : 'Home Delivery Address')
-            ).trim();
-            const addrLine2 = String(body.line2 || '').trim();
-            const addrArea = String(body.area || addrLine2 || (isPickup ? 'In-Store Counter' : '')).trim();
-            const addrLandmark = String(body.landmark || '').trim();
-            const addrCity = String(body.city || '').trim();
-            const addrState = String(body.state || '').trim();
-            const addrPincode = String(body.pincode || '').trim();
+            const addrLine1 = isPickup
+                ? 'In-Store Counter Pickup'
+                : sanitizeNonDemoAddrField(body.line1 || body.address) || sanitizeNonDemoAddrField(rxAddr?.line1 || rxAddr?.address);
+            const addrLine2 = isPickup ? '' : sanitizeNonDemoAddrField(body.line2) || sanitizeNonDemoAddrField(rxAddr?.line2);
+            const addrArea = isPickup
+                ? 'In-Store Counter'
+                : sanitizeNonDemoAddrField(body.area) || sanitizeNonDemoAddrField(rxAddr?.area) || addrLine2;
+            const addrLandmark = isPickup ? '' : sanitizeNonDemoAddrField(body.landmark) || sanitizeNonDemoAddrField(rxAddr?.landmark);
+            const addrCity = isPickup ? '' : sanitizeNonDemoAddrField(body.city) || sanitizeNonDemoAddrField(rxAddr?.city);
+            const addrState = isPickup ? '' : sanitizeNonDemoAddrField(body.state) || sanitizeNonDemoAddrField(rxAddr?.state);
+            const addrPincode = isPickup ? '' : sanitizeNonDemoAddrField(body.pincode) || sanitizeNonDemoAddrField(rxAddr?.pincode);
+            const addrFullName = String(body.customerName || rxAddr?.fullName || patient.fullName || '').trim();
+            const addrPhone = String(cleanPhone || rxAddr?.phone || patient.phone || '').trim();
 
             let linkedAddressId: string | undefined = undefined;
-            if (!isPickup && addrLine1 && addrLine1 !== 'Home Delivery Address' && addrCity && addrPincode) {
+            if (!isPickup && addrLine1 && addrCity && addrPincode) {
                 const existingAddress = await tx.address.findFirst({
                     where: {
                         userId: patient.id,
@@ -1145,9 +1195,9 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                     const savedAddr = await tx.address.create({
                         data: {
                             userId: patient.id,
-                            label: 'Walk-in Delivery',
-                            fullName: body.customerName,
-                            phone: cleanPhone,
+                            label: linkedPrescriptionId ? 'Prescription Delivery' : 'Walk-in Delivery',
+                            fullName: addrFullName || body.customerName,
+                            phone: addrPhone,
                             line1: addrLine1,
                             line2: addrLine2 || addrArea || null,
                             landmark: addrLandmark || null,
@@ -1169,8 +1219,8 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                     prescriptionId: linkedPrescriptionId,
                     ...(linkedAddressId ? { addressId: linkedAddressId } : {}),
                     deliveryAddress: {
-                        fullName: body.customerName,
-                        phone: cleanPhone,
+                        fullName: addrFullName || body.customerName,
+                        phone: addrPhone,
                         line1: addrLine1,
                         line2: addrLine2,
                         area: addrArea,

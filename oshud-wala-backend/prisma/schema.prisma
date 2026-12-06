@@ -885,6 +885,7 @@ model Prescription {
   status          PrescriptionStatus @default(SUBMITTED)
   doctorName      String?
   patientNote     String?
+  deliveryAddress Json?
   rejectionReason String?
   verifiedById    String?            @db.Uuid
   verifiedAt      DateTime?

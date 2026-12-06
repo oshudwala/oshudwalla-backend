@@ -44,17 +44,33 @@ export const generateInvoicePdf = (order: any, res: Response) => {
 
     // Bill To (Patient)
     const deliv = order.deliveryAddress || {};
-    const patientName = deliv.fullName || order.patient?.fullName || '';
-    const patientPhone = deliv.phone || order.patient?.phone || '';
-    const patientAddress = deliv.line1 || deliv.address || '';
-    const areaPincode = [deliv.area, [deliv.city, deliv.pincode].filter(Boolean).join(' - ')].filter(Boolean).join(', ');
+    const rxDeliv = (order.prescription?.deliveryAddress as any) || {};
+    const patientName = deliv.fullName || rxDeliv.fullName || order.patient?.fullName || '';
+    const patientPhone = deliv.phone || rxDeliv.phone || order.patient?.phone || '';
+    const line1 = deliv.line1 || deliv.address || rxDeliv.line1 || rxDeliv.address || '';
+    const line2 = deliv.line2 || rxDeliv.line2 || '';
+    const area = deliv.area || rxDeliv.area || '';
+    const landmark = deliv.landmark || rxDeliv.landmark || '';
+    const city = deliv.city || rxDeliv.city || '';
+    const state = deliv.state || rxDeliv.state || '';
+    const pincode = deliv.pincode || rxDeliv.pincode || '';
+
+    const patientAddress = [
+        line1,
+        line2 && line2.toLowerCase() !== area.toLowerCase() ? line2 : '',
+        landmark ? `Near ${landmark}` : '',
+    ]
+        .filter(Boolean)
+        .join(', ');
+    const areaBase = [area, city, state].filter(Boolean).join(', ');
+    const areaPincode = areaBase && pincode ? `${areaBase} - ${pincode}` : areaBase || pincode || '';
 
     doc.fillColor('#065f46').fontSize(11).font('Helvetica-Bold').text('PATIENT / BILL TO:', 320, topBoxY);
     doc.fillColor('#111827').fontSize(10).font('Helvetica-Bold').text(patientName, 320, topBoxY + 16);
     doc.fillColor('#4b5563').fontSize(9).font('Helvetica')
         .text(`Phone: ${patientPhone}`, 320, topBoxY + 30)
         .text(patientAddress, 320, topBoxY + 42, { width: 230 })
-        .text(areaPincode, 320, topBoxY + 56);
+        .text(areaPincode, 320, topBoxY + 66, { width: 230 });
 
     doc.moveTo(40, 214).lineTo(555, 214).strokeColor('#e5e7eb').lineWidth(1).stroke();
 

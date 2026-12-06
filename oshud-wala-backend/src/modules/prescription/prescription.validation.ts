@@ -7,11 +7,32 @@ const fileItem = z.object({
     checksumSha256: z.string().trim().min(8).max(128),
 });
 
+const deliveryAddressObject = z.object({
+    fullName: z.string().trim().max(120).optional().nullable(),
+    phone: z.string().trim().max(20).optional().nullable(),
+    line1: z.string().trim().min(2, 'House / street address is required').max(300),
+    line2: z.string().trim().max(200).optional().nullable(),
+    area: z.string().trim().max(150).optional().nullable(),
+    landmark: z.string().trim().max(200).optional().nullable(),
+    city: z.string().trim().max(100).optional().nullable(),
+    state: z.string().trim().max(100).optional().nullable(),
+    pincode: z.string().trim().max(20).optional().nullable(),
+});
+
 export const createPrescriptionSchema = z.object({
     body: z.object({
         pharmacyId: z.string().uuid().optional().nullable().or(z.literal('')).transform(val => val || undefined),
         doctorName: z.string().trim().max(120).optional().nullable().or(z.literal('')).transform(val => val || undefined),
         patientNote: z.string().trim().max(500).optional().nullable().or(z.literal('')).transform(val => val || undefined),
+        deliveryAddress: z.union([deliveryAddressObject, z.string().trim().min(2).max(400)]).optional().nullable(),
+        address: z.string().trim().max(400).optional().nullable(),
+        line1: z.string().trim().max(300).optional().nullable(),
+        line2: z.string().trim().max(200).optional().nullable(),
+        area: z.string().trim().max(150).optional().nullable(),
+        landmark: z.string().trim().max(200).optional().nullable(),
+        city: z.string().trim().max(100).optional().nullable(),
+        state: z.string().trim().max(100).optional().nullable(),
+        pincode: z.string().trim().max(20).optional().nullable(),
         files: z.array(fileItem).min(1, 'At least one prescription file is required').max(5),
     }),
 });

@@ -492,7 +492,7 @@ const mapOrderPickupDetails = (order: any) => {
         paymentStatus: order.paymentStatus,
         customerName: addr.fullName || order.patient?.fullName || 'Customer',
         customerPhone: addr.phone || order.patient?.phone || '',
-        deliveryAddress: formattedAddress || 'Customer Delivery Address',
+        deliveryAddress: formattedAddress || '',
         area: addr.area || addr.line2 || addr.city || '',
         landmark: addr.landmark || '',
         city: addr.city || '',
