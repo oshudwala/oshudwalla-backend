@@ -45,6 +45,10 @@ const router = Router();
 const pharmacyPublicCache = new Map<string, { data: any; expiresAt: number }>();
 const PHARMACY_CACHE_TTL_MS = 60_000;
 
+export const clearPharmacyPublicCache = () => {
+    pharmacyPublicCache.clear();
+};
+
 router.use((req: any, res: any, next: any) => {
     if (req.method !== 'GET') {
         pharmacyPublicCache.clear();
@@ -59,14 +63,14 @@ router.use((req: any, res: any, next: any) => {
     const hit = pharmacyPublicCache.get(key);
     if (hit && hit.expiresAt > Date.now()) {
         res.setHeader('X-Cache', 'HIT');
-        res.setHeader('Cache-Control', 'public, max-age=60');
+        res.setHeader('Cache-Control', 'no-cache');
         return res.status(200).json(hit.data);
     }
     const origJson = res.json.bind(res);
     res.json = (body: any) => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
             pharmacyPublicCache.set(key, { data: body, expiresAt: Date.now() + PHARMACY_CACHE_TTL_MS });
-            res.setHeader('Cache-Control', 'public, max-age=60');
+            res.setHeader('Cache-Control', 'no-cache');
         }
         return origJson(body);
     };

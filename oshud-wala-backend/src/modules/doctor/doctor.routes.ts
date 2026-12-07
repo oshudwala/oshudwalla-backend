@@ -20,6 +20,7 @@ import {
     updateAssignmentStatusSchema,
 } from './doctor.validation';
 import { authenticate, authorizeRoles } from '../../middlewares/auth.middleware';
+import { clearPharmacyPublicCache } from '../pharmacy/pharmacy.routes';
 
 const router = Router();
 
@@ -58,7 +59,13 @@ router.get('/:id', cachePublicDoctorGet, validate(getDoctorByIdSchema), getDocto
 
 // Protected routes below
 router.use(authenticate);
-router.use((req, res, next) => { if (req.method !== 'GET') doctorPublicCache.clear(); next(); });
+router.use((req, res, next) => {
+    if (req.method !== 'GET') {
+        doctorPublicCache.clear();
+        clearPharmacyPublicCache();
+    }
+    next();
+});
 
 router.post('/', authorizeRoles('SUPER_ADMIN'), validate(createGlobalDoctorSchema), createGlobalDoctor);
 
@@ -66,16 +73,34 @@ router.post('/', authorizeRoles('SUPER_ADMIN'), validate(createGlobalDoctorSchem
 router.get('/pharmacy/:pharmacyId', getDoctorsList);
 router.post('/onboard', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(addDoctorSchema), onboardDoctor);
 router.post('/assign', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(assignDoctorSchema), assignDoctor);
-// Super Admin: remove a doctor from a clinic (hard delete if no history, else deactivate)
-router.delete('/assign/:assignmentId', authorizeRoles('SUPER_ADMIN'), async (req, res, next) => {
+// Remove a doctor assignment from a clinic (hard delete if no history, else deactivate)
+router.delete('/assign/:assignmentId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), async (req, res, next) => {
     try {
-        const id = req.params.assignmentId;
+        const id = String(req.params.assignmentId || '').trim();
+        if (!/^[0-9a-fA-F-]{36}$/.test(id)) {
+            return res.status(404).json({ success: false, message: 'Assignment not found' });
+        }
+
         const { prisma } = await import('../../config/prisma');
         const pd = await prisma.pharmacyDoctor.findUnique({
             where: { id },
             select: { id: true, pharmacyId: true, doctorId: true },
         });
         if (!pd) return res.status(404).json({ success: false, message: 'Assignment not found' });
+
+        // Clinic owners/receptionists may only unassign doctors from their own active clinic
+        if ((req as any).user?.role !== 'SUPER_ADMIN') {
+            const staffLink = await prisma.pharmacyStaff.findFirst({
+                where: { userId: (req as any).user?.userId, pharmacyId: pd.pharmacyId, isActive: true },
+                select: { id: true },
+            });
+            if (!staffLink) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'You can only unassign doctors from your own clinic',
+                });
+            }
+        }
 
         const apptCount = await prisma.appointment.count({ where: { pharmacyDoctorId: id } });
         let mode: 'DELETED' | 'DEACTIVATED' = 'DEACTIVATED';
@@ -99,11 +124,14 @@ router.delete('/assign/:assignmentId', authorizeRoles('SUPER_ADMIN'), async (req
             });
         }
 
+        doctorPublicCache.clear();
+        clearPharmacyPublicCache();
+
         try {
             await prisma.auditLog.create({
                 data: {
                     actorId: (req as any).user?.userId,
-                    actorRole: 'SUPER_ADMIN',
+                    actorRole: (req as any).user?.role || 'SUPER_ADMIN',
                     action: 'DOCTOR_ASSIGNMENT_REMOVED',
                     entityType: 'PharmacyDoctor',
                     entityId: id,
