@@ -5,7 +5,7 @@ import { autoUpload } from '../../middlewares/autoUpload.middleware';
 import { updateProfileSchema } from './user.validation';
 import { authenticate } from '../../middlewares/auth.middleware';
 import { addNewAddress, getMyAddresses, editAddress, deleteAddress } from './address.controller';
-import { createAddressSchema, updateAddressSchema } from './address.validation';
+import { createAddressSchema, updateAddressSchema, addressIdSchema } from './address.validation';
 
 const router = Router();
 
@@ -113,6 +113,6 @@ router.get('/addresses', getMyAddresses);
 router.put('/addresses/:id', validate(updateAddressSchema), editAddress);
 
 // Soft Delete Address
-router.delete('/addresses/:id', deleteAddress);
+router.delete('/addresses/:id', validate(addressIdSchema), deleteAddress);
 
 export default router;

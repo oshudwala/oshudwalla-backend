@@ -1,56 +1,54 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-// User er sob basic details ar patient profile fetch korbe
+// GET ar PUT dujon ei same shape return korbe
+const profileSelect = Prisma.validator<Prisma.UserSelect>()({
+    id: true,
+    fullName: true,
+    phone: true,
+    email: true,
+    referralCode: true,
+    role: { select: { name: true } },
+    patientProfile: true,
+    coinAccount: { select: { balance: true } }
+});
+
 export const getUserProfile = async (userId: string) => {
     return await prisma.user.findUnique({
         where: { id: userId },
-        select: {
-            id: true,
-            fullName: true,
-            phone: true,
-            email: true,
-            referralCode: true,
-            role: { select: { name: true } },
-            patientProfile: true,
-            coinAccount: {
-                select: { balance: true }
-            }
-        }
+        select: profileSelect
     });
 };
 
-// User ar PatientProfile ek sathe update korbe
-export const updateUserAndPatientProfile = async (userId: string, userData: any, patientData: any) => {
+export const updateUserAndPatientProfile = async (
+    userId: string,
+    userData: Prisma.UserUpdateInput,
+    patientData: Prisma.PatientProfileUncheckedUpdateInput
+) => {
     return await prisma.$transaction(async (tx) => {
-        // 1. Update basic user data (fullName, email)
-        if (Object.keys(userData).length > 0) {
-            await tx.user.update({
-                where: { id: userId },
-                data: userData
-            });
+        // 1. Email bodlale emailVerifiedAt reset hobe
+        if (userData.email !== undefined) {
+            const current = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+            if (current && current.email !== userData.email) {
+                userData.emailVerifiedAt = null;
+            }
         }
 
-        // 2. Upsert Patient Profile (na thakle toiri hobe, thakle update)
+        // 2. User update
+        if (Object.keys(userData).length > 0) {
+            await tx.user.update({ where: { id: userId }, data: userData });
+        }
+
+        // 3. PatientProfile: na thakle create, thakle update
         if (Object.keys(patientData).length > 0) {
             await tx.patientProfile.upsert({
                 where: { userId },
                 update: patientData,
-                create: { userId, ...patientData }
+                create: { userId, ...(patientData as object) }
             });
         }
 
-        // Return updated profile
-        return await tx.user.findUnique({
-            where: { id: userId },
-            select: {
-                id: true,
-                fullName: true,
-                phone: true,
-                email: true,
-                patientProfile: true
-            }
-        });
+        return await tx.user.findUnique({ where: { id: userId }, select: profileSelect });
     });
 };

@@ -19,8 +19,8 @@ export const getMyAddresses = asyncHandler(async (req: AuthRequest, res: Respons
 export const editAddress = asyncHandler(async (req: AuthRequest, res: Response) => {
     const userId = req.user?.userId as string;
     const { id } = req.params;
-    await addressService.modifyAddress(id, userId, req.body);
-    res.status(200).json(new ApiResponse(200, null, "Address updated successfully"));
+    const updated = await addressService.modifyAddress(id, userId, req.body);
+    res.status(200).json(new ApiResponse(200, updated, "Address updated successfully"));
 });
 
 export const deleteAddress = asyncHandler(async (req: AuthRequest, res: Response) => {
