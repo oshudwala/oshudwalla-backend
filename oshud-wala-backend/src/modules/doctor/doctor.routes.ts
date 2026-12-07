@@ -23,12 +23,42 @@ import { authenticate, authorizeRoles } from '../../middlewares/auth.middleware'
 
 const router = Router();
 
+// Lightweight 60s in-memory cache for public doctor directory & detail
+const doctorPublicCache = new Map<string, { data: any; expiresAt: number }>();
+const DOCTOR_CACHE_TTL_MS = 60_000;
+
+const cachePublicDoctorGet = (req: any, res: any, next: any) => {
+    const key = req.originalUrl;
+    const hit = doctorPublicCache.get(key);
+    if (hit && hit.expiresAt > Date.now()) {
+        res.setHeader('X-Cache', 'HIT');
+        res.setHeader('Cache-Control', 'public, max-age=60');
+        return res.status(200).json(hit.data);
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body: any) => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+            doctorPublicCache.set(key, { data: body, expiresAt: Date.now() + DOCTOR_CACHE_TTL_MS });
+            res.setHeader('Cache-Control', 'public, max-age=60');
+        }
+        return origJson(body);
+    };
+    next();
+};
+
+const clearDoctorPublicCache = (_req: any, _res: any, next: any) => {
+    doctorPublicCache.clear();
+    next();
+};
+
+
 // Public global doctor directory & doctor details
-router.get('/', listGlobalDoctors);
-router.get('/:id', validate(getDoctorByIdSchema), getDoctorById);
+router.get('/', cachePublicDoctorGet, listGlobalDoctors);
+router.get('/:id', cachePublicDoctorGet, validate(getDoctorByIdSchema), getDoctorById);
 
 // Protected routes below
 router.use(authenticate);
+router.use((req, res, next) => { if (req.method !== 'GET') doctorPublicCache.clear(); next(); });
 
 router.post('/', authorizeRoles('SUPER_ADMIN'), validate(createGlobalDoctorSchema), createGlobalDoctor);
 
