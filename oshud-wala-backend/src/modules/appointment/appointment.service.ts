@@ -149,32 +149,134 @@ export const bookAppointment = async (body: any, actor: Actor) => {
 
 export const fetchMyAppointments = async (patientId: string) => {
     const { prisma } = await import("../../config/prisma");
-    const rows = await prisma.appointment.findMany({
-        where: { patientId },
-        orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
-        include: {
-            patient: { select: { id: true, fullName: true, phone: true, email: true } },
-            slot: { select: { id: true, startMinute: true, endMinute: true } },
-            pharmacyDoctor: {
-                include: {
-                    pharmacy: { select: { id: true, name: true, city: true } },
-                    doctor: { select: { id: true, fullName: true, qualifications: true } },
-                    schedules: {
-                        where: { isActive: true },
-                        select: { dayOfWeek: true, startMinute: true, endMinute: true, specificDate: true, weekOfMonth: true, isActive: true },
+    const [rows, doctorImagesSetting] = await Promise.all([
+        prisma.appointment.findMany({
+            where: { patientId },
+            orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
+            include: {
+                patient: { select: { id: true, fullName: true, phone: true, email: true } },
+                slot: { select: { id: true, startMinute: true, endMinute: true } },
+                pharmacyDoctor: {
+                    include: {
+                        pharmacy: {
+                            select: {
+                                id: true,
+                                name: true,
+                                city: true,
+                                line1: true,
+                                line2: true,
+                                state: true,
+                                pincode: true,
+                                phone: true,
+                                logoUrl: true,
+                            },
+                        },
+                        doctor: {
+                            select: {
+                                id: true,
+                                userId: true,
+                                fullName: true,
+                                qualifications: true,
+                                experienceYears: true,
+                                specializations: {
+                                    include: { specialization: { select: { id: true, name: true } } },
+                                },
+                            },
+                        },
+                        schedules: {
+                            where: { isActive: true },
+                            select: { dayOfWeek: true, startMinute: true, endMinute: true, specificDate: true, weekOfMonth: true, isActive: true },
+                        },
                     },
                 },
             },
-        },
-    });
-    // Enriched with schedule-resolved appointmentTime (matches Print & Admin Panel)
+        }),
+        prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } }).catch(() => null),
+    ]);
+
+    const doctorImages = (doctorImagesSetting?.value && typeof doctorImagesSetting.value === 'object'
+        ? doctorImagesSetting.value
+        : {}) as Record<string, string>;
+
+    // Batch-fetch QueueDay records for live Now Serving token & queue status
+    const queuePairs = new Map<string, { pharmacyDoctorId: string; queueDate: Date }>();
+    for (const r of rows) {
+        if (r.pharmacyDoctorId && r.appointmentDate) {
+            const iso = new Date(r.appointmentDate).toISOString().slice(0, 10);
+            const key = `${r.pharmacyDoctorId}:${iso}`;
+            if (!queuePairs.has(key)) {
+                queuePairs.set(key, { pharmacyDoctorId: r.pharmacyDoctorId, queueDate: new Date(`${iso}T00:00:00.000Z`) });
+            }
+        }
+    }
+
+    const queueMap = new Map<string, { currentTokenNumber: number | null; status: string }>();
+    if (queuePairs.size > 0) {
+        try {
+            const queueRows = await prisma.queueDay.findMany({
+                where: { OR: Array.from(queuePairs.values()) },
+                select: { pharmacyDoctorId: true, queueDate: true, currentTokenNumber: true, status: true },
+            });
+            for (const qd of queueRows) {
+                const iso = new Date(qd.queueDate).toISOString().slice(0, 10);
+                queueMap.set(`${qd.pharmacyDoctorId}:${iso}`, {
+                    currentTokenNumber: qd.currentTokenNumber,
+                    status: qd.status,
+                });
+            }
+        } catch {
+            // QueueDay enrichment is non-fatal
+        }
+    }
+
+    // Enriched with doctor image, specializations, clinic address, live queue, and schedule time
     return rows.map((a: any) => {
         const appointmentTime = resolveAppointmentTimeLabel(a);
+        const doc = a.pharmacyDoctor?.doctor;
+        const pharm = a.pharmacyDoctor?.pharmacy;
+        const dateIso = a.appointmentDate ? new Date(a.appointmentDate).toISOString().slice(0, 10) : '';
+        const qInfo = dateIso ? queueMap.get(`${a.pharmacyDoctorId}:${dateIso}`) : undefined;
+
+        const doctorImage =
+            (doc?.id && doctorImages[doc.id]) ||
+            (doc?.userId && doctorImages[doc.userId]) ||
+            '';
+        const specNames = Array.isArray(doc?.specializations)
+            ? doc.specializations.map((s: any) => s.specialization?.name || s.name).filter(Boolean).join(', ')
+            : '';
+        const clinicAddress = [pharm?.line1, pharm?.line2, pharm?.city, pharm?.state, pharm?.pincode]
+            .filter(Boolean)
+            .join(', ');
+        const feePaise = a.pharmacyDoctor?.consultationFeePaise ?? 0;
+
         return {
             ...a,
+            date: dateIso,
             appointmentTime,
             slotTime: appointmentTime,
             scheduleLabel: appointmentTime,
+            doctorId: doc?.id || '',
+            doctorName: doc?.fullName || 'Specialist Doctor',
+            doctorImage,
+            doctorQualifications: doc?.qualifications || '',
+            doctorSpecialization: specNames || 'General Consultation',
+            doctorExperienceYears: doc?.experienceYears ?? null,
+            clinicId: pharm?.id || '',
+            clinicName: pharm?.name || 'Partner Clinic Chamber',
+            clinicAddress: clinicAddress || pharm?.city || '',
+            clinicPhone: pharm?.phone || '',
+            consultationFeePaise: feePaise,
+            fee: feePaise > 0 ? Math.round(feePaise / 100) : 0,
+            patientName: a.patientName || a.patient?.fullName || 'Patient',
+            patientPhone: a.patientPhone || a.patient?.phone || '',
+            currentServingToken: qInfo?.currentTokenNumber ? `#${qInfo.currentTokenNumber}` : null,
+            queueStatus: qInfo?.status || null,
+            pharmacyDoctor: a.pharmacyDoctor
+                ? {
+                      ...a.pharmacyDoctor,
+                      doctor: doc ? { ...doc, imageUrl: doctorImage } : doc,
+                  }
+                : a.pharmacyDoctor,
         };
     });
 };

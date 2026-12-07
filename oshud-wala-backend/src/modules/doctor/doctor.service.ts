@@ -21,14 +21,30 @@ export const fetchPharmacyDoctors = async (pharmacyId: string) => {
 
 // ---------------- Step 4: Global Doctor Profile & PharmacyDoctor Assignment ----------------
 
+const attachDoctorImages = async (docs: any | any[]) => {
+    try {
+        const setting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } });
+        const imgMap = (setting?.value && typeof setting.value === 'object' ? setting.value : {}) as Record<string, string>;
+        const apply = (d: any) => {
+            if (!d) return d;
+            const resolved = imgMap[d.id] || (d.userId ? imgMap[d.userId] : '') || d.imageUrl || '';
+            return { ...d, imageUrl: resolved };
+        };
+        return Array.isArray(docs) ? docs.map(apply) : apply(docs);
+    } catch {
+        return docs;
+    }
+};
+
 export const fetchGlobalDoctors = async (q?: string, specializationId?: string) => {
-    return await doctorRepo.listGlobalDoctors(q, specializationId);
+    const docs = await doctorRepo.listGlobalDoctors(q, specializationId);
+    return await attachDoctorImages(docs);
 };
 
 export const fetchDoctorById = async (id: string) => {
     const doc = await doctorRepo.findDoctorById(id);
     if (!doc) throw new ApiError(404, 'Doctor not found');
-    return doc;
+    return await attachDoctorImages(doc);
 };
 
 export const createGlobalDoctor = async (body: any, actor: Actor) => {
