@@ -42,6 +42,38 @@ import { authenticate, authorizeRoles } from '../../middlewares/auth.middleware'
 
 const router = Router();
 
+const pharmacyPublicCache = new Map<string, { data: any; expiresAt: number }>();
+const PHARMACY_CACHE_TTL_MS = 60_000;
+
+router.use((req: any, res: any, next: any) => {
+    if (req.method !== 'GET') {
+        pharmacyPublicCache.clear();
+        return next();
+    }
+    const isPublicListOrDetail =
+        req.path === '/' ||
+        /^\/[0-9a-fA-F-]{8,}$/.test(req.path);
+    if (!isPublicListOrDetail) return next();
+
+    const key = req.originalUrl;
+    const hit = pharmacyPublicCache.get(key);
+    if (hit && hit.expiresAt > Date.now()) {
+        res.setHeader('X-Cache', 'HIT');
+        res.setHeader('Cache-Control', 'public, max-age=60');
+        return res.status(200).json(hit.data);
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body: any) => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+            pharmacyPublicCache.set(key, { data: body, expiresAt: Date.now() + PHARMACY_CACHE_TTL_MS });
+            res.setHeader('Cache-Control', 'public, max-age=60');
+        }
+        return origJson(body);
+    };
+    next();
+});
+
+
 // Public routes
 router.get('/', getPharmacies);
 router.get('/primary', getPrimaryPharmacy);
