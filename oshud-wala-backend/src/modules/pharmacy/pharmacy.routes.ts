@@ -108,7 +108,7 @@ router.post('/:id/holidays', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate
 router.delete('/:id/holidays/:holidayId', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), validate(removePharmacyHolidaySchema), removePharmacyHoliday);
 router.post('/:id/receptionists', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(createReceptionistSchema), createReceptionist);
 router.get('/:id/receptionists', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(listReceptionistsSchema), getReceptionists);
-router.patch('/:id/receptionists/:staffId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateReceptionistStatusSchema), updateReceptionistStatus);
+router.patch('/:id/receptionists/:staffId/status', authorizeRoles('SUPER_ADMIN'), validate(updateReceptionistStatusSchema), updateReceptionistStatus);
 router.patch('/:id/receptionists/:staffId/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), assignReceptionistDoctor);
 router.patch('/:id/receptionists/:staffId/password', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), changeReceptionistPassword);
 router.delete('/:id/receptionists/:staffId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), deleteReceptionist);

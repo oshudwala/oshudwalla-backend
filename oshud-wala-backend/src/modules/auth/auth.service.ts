@@ -2,6 +2,7 @@ import bcrypt from 'bcrypt';
 import { ApiError } from '../../utils/apiError';
 import { generateAccessToken, generateRefreshTokenString, hashToken } from '../../utils/jwt.util';
 import * as authRepo from './auth.repository';
+import { assertAccountActive } from '../../utils/accountStatus';
 import { RoleName } from '@prisma/client';
 import { redisConnection } from '../../config/redis';
 import { generateNumericOtp, hashOtp, sendApitxtOtp } from '../../utils/apitxt.util';
@@ -53,9 +54,7 @@ export const loginUser = async (identifier: string, password: string, userAgent?
         throw new ApiError(401, 'Invalid credentials');
     }
 
-    if (user.status !== 'ACTIVE') {
-        throw new ApiError(403, 'Account is currently suspended or deactivated');
-    }
+    await assertAccountActive(user.id);
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
 
@@ -81,6 +80,13 @@ export const refreshSession = async (refreshToken: string, sessionId: string) =>
 
     if (!session || session.revokedAt) {
         throw new ApiError(401, 'Invalid or revoked session');
+    }
+
+    try {
+        await assertAccountActive(session.userId);
+    } catch (error) {
+        await authRepo.revokeSession(sessionId, 'Account suspended');
+        throw error;
     }
 
     const tokenHash = hashToken(refreshToken);
@@ -239,9 +245,7 @@ export const sendPatientLoginOtp = async (phone: string) => {
     if (user.role.name !== RoleName.PATIENT) {
         throw new ApiError(403, 'OTP login is only allowed for Patients. Please login with email and password.');
     }
-    if (user.status !== 'ACTIVE') {
-        throw new ApiError(403, 'Account is currently suspended or deactivated');
-    }
+    await assertAccountActive(user.id);
 
     const otp = generateNumericOtp(6);
     const otpHash = hashOtp(cleanPhone, otp);
@@ -302,9 +306,7 @@ export const verifyPatientLoginOtp = async (phone: string, otp: string, userAgen
     if (user.role.name !== RoleName.PATIENT) {
         throw new ApiError(403, 'OTP login is only allowed for Patients. Please login with email and password.');
     }
-    if (user.status !== 'ACTIVE') {
-        throw new ApiError(403, 'Account is currently suspended or deactivated');
-    }
+    await assertAccountActive(user.id);
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
     const accessToken = generateAccessToken(user.id, user.role.name);

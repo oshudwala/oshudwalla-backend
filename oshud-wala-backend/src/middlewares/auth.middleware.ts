@@ -3,25 +3,33 @@ import { verifyAccessToken } from '../utils/jwt.util';
 import { ApiError } from '../utils/apiError';
 import { RoleName } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { assertAccountActive } from '../utils/accountStatus';
 
 export interface AuthRequest extends Request {
     user?: { userId: string; role: string };
     sessionId?: string;
 }
 
-export const authenticate = (req: AuthRequest, res: Response, next: NextFunction) => {
+export const authenticate = async (req: AuthRequest, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
         return next(new ApiError(401, 'Unauthorized'));
     }
 
     const token = authHeader.split(' ')[1];
+    let decoded: ReturnType<typeof verifyAccessToken>;
     try {
-        const decoded = verifyAccessToken(token);
-        req.user = decoded;
-        next();
+        decoded = verifyAccessToken(token);
     } catch (error) {
         return next(new ApiError(401, 'Invalid or expired token'));
+    }
+
+    try {
+        req.user = decoded;
+        await assertAccountActive(req.user!.userId);
+        next();
+    } catch (error) {
+        next(error);
     }
 };
 
