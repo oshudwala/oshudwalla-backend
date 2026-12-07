@@ -130,7 +130,12 @@ export const findOrderWithDetails = async (id: string) => {
             items: { include: { product: true } },
             pharmacy: true,
             patient: { select: { id: true, fullName: true, phone: true, email: true } },
-            prescription: true,
+            prescription: {
+                include: {
+                    files: true,
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
             delivery: {
                 include: {
                     rider: { select: { id: true, fullName: true, phone: true } },
@@ -1529,7 +1534,12 @@ export const verifyOrderPrescriptionTx = async (orderId: string, actor: Actor) =
                 where: { id: order.id },
                 include: {
                     items: { include: { product: true } },
-                    prescription: true,
+                    prescription: {
+                include: {
+                    files: true,
+                    patient: { select: { id: true, fullName: true, phone: true } },
+                },
+            },
                     pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
                     patient: { select: { id: true, fullName: true, phone: true } },
                     delivery: {

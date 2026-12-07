@@ -33,7 +33,7 @@ export const createPrescriptionSchema = z.object({
         city: z.string().trim().max(100).optional().nullable(),
         state: z.string().trim().max(100).optional().nullable(),
         pincode: z.string().trim().max(20).optional().nullable(),
-        files: z.array(fileItem).min(1, 'At least one prescription file is required').max(5),
+        files: z.array(fileItem).min(1, 'At least one prescription file is required').max(10),
     }),
 });
 

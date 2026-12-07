@@ -7,7 +7,7 @@ const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'applica
 
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 },
+    limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (_req, file, cb) => {
         if (!ALLOWED_MIMES.has(file.mimetype)) {
             return cb(new ApiError(400, 'Only JPG, PNG, WEBP, and PDF files are allowed'));
@@ -77,9 +77,9 @@ export const autoUpload = (options: AutoUploadOptions) => {
 
 export const autoUploadPrescriptionFiles = () => {
     const multerMiddleware = upload.fields([
-        { name: 'files', maxCount: 5 },
-        { name: 'file', maxCount: 5 },
-        { name: 'photo', maxCount: 5 },
+        { name: 'files', maxCount: 10 },
+        { name: 'file', maxCount: 10 },
+        { name: 'photo', maxCount: 10 },
     ]);
 
     return (req: Request, res: Response, next: NextFunction) => {
