@@ -1,16 +1,52 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
-import cors from 'cors';
+import cors, { CorsOptions } from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import compression from 'compression';
 import { ApiError } from './utils/apiError';
 import routes from './routes';
-import { setupSwagger } from './docs/swagger'; // Eta add koro
+import { setupSwagger } from './docs/swagger';
 
 const app: Application = express();
 
+// Build allowed origins list + auto-include both www and non-www variants
+const rawOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+const allowedOrigins = new Set<string>();
+for (const origin of rawOrigins) {
+    allowedOrigins.add(origin);
+    if (origin.startsWith('https://www.')) {
+        allowedOrigins.add(origin.replace('https://www.', 'https://'));
+    } else if (origin.startsWith('https://')) {
+        allowedOrigins.add(origin.replace('https://', 'https://www.'));
+    }
+}
+
+const corsOptions: CorsOptions = {
+    origin: (origin, callback) => {
+        // Allow server-to-server, health checks, Postman, mobile apps
+        if (!origin) {
+            return callback(null, true);
+        }
+
+        const cleanOrigin = origin.replace(/\/$/, '');
+        if (allowedOrigins.has(cleanOrigin)) {
+            return callback(null, true);
+        }
+
+        return callback(new ApiError(403, `CORS blocked: Origin ${origin} is not allowed`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
 app.use(helmet());
-app.use(cors());
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(compression());
@@ -24,7 +60,7 @@ app.get('/', (req: Request, res: Response) => {
 });
 
 // Setup Swagger UI
-setupSwagger(app); // Eta add koro
+setupSwagger(app);
 
 app.get('/health', (req: Request, res: Response) => {
     res.status(200).json({ status: 'OK', message: 'Oshud Wala API is running' });
