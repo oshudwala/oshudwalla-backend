@@ -42,3 +42,8 @@ export const listAdmin = asyncHandler(async (req: AuthRequest, res: Response) =>
     const data = await service.listLocations(parseQuery(req), true);
     res.status(200).json(new ApiResponse(200, data, 'Locations retrieved'));
 });
+
+export const remove = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const data = await service.deleteLocation(req.params.id, actorOf(req));
+    res.status(200).json(new ApiResponse(200, data, 'Location deleted'));
+});

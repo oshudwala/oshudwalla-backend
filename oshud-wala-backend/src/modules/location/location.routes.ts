@@ -20,6 +20,7 @@ router.get('/admin/all', authenticate, authorizeRoles('SUPER_ADMIN'), validate(l
 router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), validate(createLocationSchema), c.create);
 router.put('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), validate(updateLocationSchema), c.update);
 router.patch('/:id/status', authenticate, authorizeRoles('SUPER_ADMIN'), validate(setLocationStatusSchema), c.setStatus);
+router.delete('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), validate(getLocationSchema), c.remove);
 
 // Public single location (active only)
 router.get('/:id', validate(getLocationSchema), c.getPublic);

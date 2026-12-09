@@ -98,3 +98,16 @@ export const listLocations = async (q: any, isAdmin: boolean) => {
     const { items, total } = await repo.list(where, q.page, q.limit);
     return { items, page: q.page, limit: q.limit, total, totalPages: Math.ceil(total / q.limit) };
 };
+
+export const deleteLocation = async (id: string, actor: Actor) => {
+    const existing = await repo.findById(id);
+    if (!existing) throw new ApiError(404, 'Location not found');
+    try {
+        return await repo.deleteWithAudit(id, existing, actor, 'LOCATION_DELETED');
+    } catch (err: any) {
+        if (err?.code === 'P2003') {
+            throw new ApiError(409, 'Cannot delete location because it is linked to existing clinics or pharmacies');
+        }
+        throw err;
+    }
+};

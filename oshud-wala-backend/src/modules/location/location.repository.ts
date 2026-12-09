@@ -55,3 +55,15 @@ export const updateWithAudit = (
         await audit(tx, { actorId: actor.id, actorRole: actor.role, action, entityId: id, before, after: updated });
         return updated;
     });
+
+export const deleteWithAudit = (
+    id: string,
+    before: any,
+    actor: { id: string; role: RoleName },
+    action: string
+) =>
+    prisma.$transaction(async (tx) => {
+        const deleted = await tx.location.delete({ where: { id } });
+        await audit(tx, { actorId: actor.id, actorRole: actor.role, action, entityId: id, before });
+        return deleted;
+    });
