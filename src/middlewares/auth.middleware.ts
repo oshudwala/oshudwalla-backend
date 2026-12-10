@@ -71,3 +71,51 @@ export const authorizeRoles = (...allowedRoles: RoleName[]) => {
         }
     };
 };
+
+export const requireFacilityAccess = (mode: 'CLINIC' | 'PHARMACY') => {
+    return async (req: AuthRequest, res: Response, next: NextFunction) => {
+        try {
+            const userId = req.user?.userId;
+            if (!userId) return next(new ApiError(401, 'Unauthorized access'));
+
+            const user = await prisma.user.findUnique({
+                where: { id: userId },
+                include: { role: true },
+            });
+            const roleName = user?.role?.name;
+            if (!roleName) return next(new ApiError(403, 'Forbidden'));
+
+            // SUPER_ADMIN always has both; RECEPTIONIST/DOCTOR have clinic access
+            if (roleName === 'SUPER_ADMIN') return next();
+            if (mode === 'CLINIC' && (roleName === 'RECEPTIONIST' || roleName === 'DOCTOR')) {
+                return next();
+            }
+
+            const staffLinks = await prisma.pharmacyStaff.findMany({
+                where: { userId, isActive: true },
+                include: { pharmacy: { select: { hasClinicService: true, hasMedicineService: true, isPrimary: true } } },
+            });
+
+            const hasAccess = staffLinks.some((s) =>
+                mode === 'CLINIC'
+                    ? Boolean(s.pharmacy?.hasClinicService)
+                    : Boolean(s.pharmacy?.hasMedicineService || s.pharmacy?.isPrimary)
+            );
+
+            if (!hasAccess) {
+                return next(
+                    new ApiError(
+                        403,
+                        mode === 'CLINIC'
+                            ? 'Forbidden: Your account does not have Clinic Access enabled'
+                            : 'Forbidden: Your account does not have Pharmacy Access enabled'
+                    )
+                );
+            }
+
+            next();
+        } catch (error) {
+            next(error);
+        }
+    };
+};

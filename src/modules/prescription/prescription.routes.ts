@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authenticate, authorizeRoles } from '../../middlewares/auth.middleware';
+import { authenticate, authorizeRoles, requireFacilityAccess } from '../../middlewares/auth.middleware';
 import { validate } from '../../middlewares/validate.middleware';
 import { autoUploadPrescriptionFiles } from '../../middlewares/autoUpload.middleware';
 import * as c from './prescription.controller';
@@ -11,10 +11,10 @@ router.use(authenticate);
 
 router.post('/', authorizeRoles('PATIENT'), autoUploadPrescriptionFiles(), validate(createPrescriptionSchema), c.submitPrescription);
 router.post('/upload', authorizeRoles('PATIENT'), autoUploadPrescriptionFiles(), validate(createPrescriptionSchema), c.submitPrescription);
-router.get('/', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), c.getPharmacyPrescriptionsForCurrentUser);
+router.get('/', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), requireFacilityAccess('PHARMACY'), c.getPharmacyPrescriptionsForCurrentUser);
 router.get('/my', authorizeRoles('PATIENT'), c.getMyPrescriptions);
-router.get('/pharmacy/:pharmacyId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(pharmacyParamSchema), c.getPharmacyPrescriptions);
-router.patch('/:id/review', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), validate(reviewPrescriptionSchema), c.reviewPrescription);
+router.get('/pharmacy/:pharmacyId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), requireFacilityAccess('PHARMACY'), validate(pharmacyParamSchema), c.getPharmacyPrescriptions);
+router.patch('/:id/review', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), requireFacilityAccess('PHARMACY'), validate(reviewPrescriptionSchema), c.reviewPrescription);
 router.patch('/:id/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), async (req: any, res: any) => {
   try {
     const { prisma } = await import("../../config/prisma");
