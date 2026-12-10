@@ -1,3 +1,4 @@
+import { sendWebPushToRoles } from '../../config/webPush';
 import bcrypt from 'bcrypt';
 import { RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
@@ -68,6 +69,15 @@ export const addPharmacy = async (actor: Actor, data: any) => {
             },
             actor
         );
+
+        const createdPharmacy = (result as any)?.pharmacy || result;
+        void sendWebPushToRoles(['SUPER_ADMIN'], {
+            title: 'New Clinic / Pharmacy Created',
+            body: `${createdPharmacy?.name || 'A new clinic/pharmacy'} has been registered on Oshud Wala.`,
+            url: '/admin/clinics',
+            tag: `clinic_${createdPharmacy?.id || Date.now()}`,
+            data: { pharmacyId: createdPharmacy?.id, link: '/admin/clinics' },
+        });
 
         return { ...result.pharmacy, owner: result.owner };
     } catch (error: any) {
