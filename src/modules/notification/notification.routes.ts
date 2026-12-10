@@ -12,6 +12,9 @@ import {
     deleteNotification,
     clearReadNotifications,
     createNotification,
+    getWebPushPublicKey,
+    subscribeWebPush,
+    unsubscribeWebPush,
 } from './notification.controller';
 import { registerTokenSchema, updatePreferencesSchema } from './notification.validation';
 import { validate } from '../../middlewares/validate.middleware';
@@ -19,8 +22,15 @@ import { authenticate } from '../../middlewares/auth.middleware';
 
 const router = Router();
 
+// Public VAPID key for browser Web Push subscription
+router.get('/vapid-public-key', getWebPushPublicKey);
+
 // Protect all notification routes
 router.use(authenticate);
+
+// Web Push Subscription endpoints (scoped to authenticated userId)
+router.post('/web-push/subscribe', subscribeWebPush);
+router.post('/web-push/unsubscribe', unsubscribeWebPush);
 
 // ---------------------------------------------------------------------------
 // IN-APP NOTIFICATIONS (Strictly isolated by authenticated userId)

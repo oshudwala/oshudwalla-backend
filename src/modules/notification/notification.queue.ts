@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
 import { sendFcmPush } from '../../config/firebase';
+import { sendWebPushToUser } from '../../config/webPush';
 
 export interface NotificationPayload {
   userId: string;
@@ -32,11 +33,26 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
     emitToUser(payload.userId, 'new_notification', saved);
     console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
-    // 3. Android FCM Push (Non-blocking background)
+    // 3. Background Web Push (works when Chrome is closed) + Android FCM Push
     void (async () => {
       try {
+        await sendWebPushToUser(payload.userId, {
+          title: payload.title,
+          body: payload.body,
+          tag: saved.id,
+          url: payload.data?.link || '/',
+          data: {
+            notificationId: saved.id,
+            ...(payload.data || {}),
+          },
+        });
+      } catch (err) {
+        console.warn('WebPush background warning:', err);
+      }
+
+      try {
         const deviceTokens = await prisma.deviceToken.findMany({
-          where: { userId: payload.userId, isActive: true },
+          where: { userId: payload.userId, isActive: true, platform: { not: 'WEB' } },
           select: { token: true },
         });
         const tokens = deviceTokens.map((d) => d.token).filter(Boolean);

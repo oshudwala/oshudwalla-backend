@@ -4,6 +4,7 @@ import { ApiResponse } from '../../utils/ApiResponse';
 import * as notificationService from './notification.service';
 import { AuthRequest } from '../../middlewares/auth.middleware';
 import { enqueueNotification } from './notification.queue';
+import { getVapidPublicKey, saveWebPushSubscription, removeWebPushSubscription } from '../../config/webPush';
 
 export const registerToken = asyncHandler(async (req: AuthRequest, res: Response) => {
     const userId = req.user?.userId;
@@ -106,4 +107,23 @@ export const createNotification = asyncHandler(async (req: AuthRequest, res: Res
     const userId = req.user!.userId;
     const data = await notificationService.createNotification(userId, req.body);
     res.status(201).json(new ApiResponse(201, data, "Notification created successfully"));
+});
+
+export const getWebPushPublicKey = asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const publicKey = await getVapidPublicKey();
+    res.status(200).json(new ApiResponse(200, { publicKey }, "VAPID public key retrieved"));
+});
+
+export const subscribeWebPush = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const userId = req.user!.userId;
+    const subscription = req.body?.subscription || req.body;
+    const record = await saveWebPushSubscription(userId, subscription, req.headers['user-agent']);
+    res.status(200).json(new ApiResponse(200, { id: record.id, deviceId: record.deviceId }, "Web push subscription saved"));
+});
+
+export const unsubscribeWebPush = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const userId = req.user!.userId;
+    const endpoint = req.body?.endpoint || req.body?.subscription?.endpoint;
+    await removeWebPushSubscription(userId, endpoint);
+    res.status(200).json(new ApiResponse(200, null, "Web push subscription removed"));
 });

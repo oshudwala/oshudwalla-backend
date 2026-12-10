@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
 import { sendFcmPush } from '../../config/firebase';
+import { sendWebPushToUser } from '../../config/webPush';
 
 const prisma = new PrismaClient();
 
@@ -40,10 +41,19 @@ export const processNotificationJob = async (payload: NotificationJobPayload) =>
   // 2. Real-time WebSocket push (Web & Live App)
   emitToUser(userId, 'new_notification', saved);
 
-  // 3. Android FCM push
+  // 3. Background Web Push (works when Chrome is closed)
+  await sendWebPushToUser(userId, {
+    title,
+    body,
+    tag: saved.id,
+    url: data?.link || '/',
+    data: { notificationId: saved.id, ...(data || {}) },
+  });
+
+  // 4. Android FCM push
   try {
     const deviceTokens = await prisma.deviceToken.findMany({
-      where: { userId },
+      where: { userId, isActive: true, platform: { not: 'WEB' } },
       select: { token: true },
     });
     const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
