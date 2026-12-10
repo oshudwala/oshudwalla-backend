@@ -194,6 +194,9 @@ export const getPharmacyDoctors = async (pharmacyId: string) => {
 export const findDoctorById = (id: string) =>
     prisma.doctor.findUnique({ where: { id }, include: doctorInclude });
 
+export const findDoctorByUserId = (userId: string) =>
+    prisma.doctor.findUnique({ where: { userId }, include: doctorInclude });
+
 export const findPharmacyById = (id: string) =>
     prisma.pharmacy.findUnique({ where: { id } });
 

@@ -23,12 +23,25 @@ export const fetchPharmacyDoctors = async (pharmacyId: string) => {
 
 const attachDoctorImages = async (docs: any | any[]) => {
     try {
-        const setting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } });
-        const imgMap = (setting?.value && typeof setting.value === 'object' ? setting.value : {}) as Record<string, string>;
+        const settings = await prisma.platformSetting.findMany({
+            where: { key: { in: ['doctor_images', 'doctor_fees'] } },
+        });
+        const imgSetting = settings.find((s) => s.key === 'doctor_images');
+        const feeSetting = settings.find((s) => s.key === 'doctor_fees');
+        const imgMap = (imgSetting?.value && typeof imgSetting.value === 'object' ? imgSetting.value : {}) as Record<string, string>;
+        const feeMap = (feeSetting?.value && typeof feeSetting.value === 'object' ? feeSetting.value : {}) as Record<string, number>;
+
         const apply = (d: any) => {
             if (!d) return d;
             const resolved = imgMap[d.id] || (d.userId ? imgMap[d.userId] : '') || d.imageUrl || '';
-            return { ...d, imageUrl: resolved };
+            const assignedFee = d.pharmacies?.[0]?.consultationFeePaise;
+            const storedFee = feeMap[d.id] ?? (d.userId ? feeMap[d.userId] : undefined);
+            const resolvedFee = assignedFee ?? storedFee ?? d.consultationFeePaise ?? null;
+            return {
+                ...d,
+                imageUrl: resolved,
+                ...(resolvedFee !== null ? { consultationFeePaise: resolvedFee } : {}),
+            };
         };
         return Array.isArray(docs) ? docs.map(apply) : apply(docs);
     } catch {
@@ -58,7 +71,7 @@ export const createGlobalDoctor = async (body: any, actor: Actor) => {
         fullName: String(body.fullName).trim(),
         phone: body.phone ? String(body.phone).trim() : null,
         email: body.email ? String(body.email).trim().toLowerCase() : null,
-        registrationNumber: String(body.registrationNumber).trim(),
+        registrationNumber: body.registrationNumber ? String(body.registrationNumber).trim() : null,
         qualifications: body.qualifications ? String(body.qualifications).trim() : null,
         experienceYears: body.experienceYears ?? null,
         bio: body.bio ? String(body.bio).trim() : null,
@@ -78,11 +91,30 @@ export const createGlobalDoctor = async (body: any, actor: Actor) => {
 };
 
 export const updateGlobalDoctor = async (id: string, body: any, actor: Actor) => {
-    const existing = await doctorRepo.findDoctorById(id);
+    let existing = await doctorRepo.findDoctorById(id);
+    if (!existing) {
+        existing = await doctorRepo.findDoctorByUserId(id);
+    }
+    if (!existing) {
+        const legacyUser = await prisma.user.findUnique({ where: { id } });
+        if (legacyUser) {
+            await prisma.doctor.create({
+                data: {
+                    userId: legacyUser.id,
+                    fullName: body.fullName ? String(body.fullName).trim() : legacyUser.fullName,
+                    phone: legacyUser.phone,
+                    email: legacyUser.email,
+                    isVerified: true,
+                },
+            });
+            existing = await doctorRepo.findDoctorByUserId(id);
+        }
+    }
     if (!existing) throw new ApiError(404, 'Doctor not found');
+    const doctorId = existing.id;
 
     if (actor.role !== 'SUPER_ADMIN') {
-        const staffAccess = await doctorRepo.findStaffAccessToDoctor(actor.id, id);
+        const staffAccess = await doctorRepo.findStaffAccessToDoctor(actor.id, doctorId);
         if (!staffAccess) {
             throw new ApiError(403, 'You can only update doctors practicing at your clinic/pharmacy');
         }
@@ -124,9 +156,25 @@ export const updateGlobalDoctor = async (id: string, body: any, actor: Actor) =>
     }
 
     try {
-        return await doctorRepo.updateGlobalDoctorWithAudit(id, existing, data, uniqueSpecIds, actor, body.consultationFeePaise);
+        const updated = await doctorRepo.updateGlobalDoctorWithAudit(doctorId, existing, data, uniqueSpecIds, actor, body.consultationFeePaise);
+        if (body.consultationFeePaise !== undefined) {
+            const feeVal = body.consultationFeePaise === null ? 0 : Number(body.consultationFeePaise);
+            const cur = await prisma.platformSetting.findUnique({ where: { key: 'doctor_fees' } });
+            const prevMap = (cur?.value && typeof cur.value === 'object' ? cur.value : {}) as Record<string, number>;
+            const nextMap: Record<string, number> = { ...prevMap, [doctorId]: feeVal };
+            if (existing.userId) nextMap[existing.userId] = feeVal;
+            await prisma.platformSetting.upsert({
+                where: { key: 'doctor_fees' },
+                update: { value: nextMap },
+                create: { key: 'doctor_fees', value: nextMap },
+            });
+        }
+        return updated;
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
+        if (error?.code === 'P2002') {
+            throw new ApiError(409, 'This registration number, phone, or email is already used by another doctor');
+        }
         console.error('Update global doctor error:', error);
         throw new ApiError(500, 'Failed to update doctor');
     }
