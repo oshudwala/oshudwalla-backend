@@ -59,7 +59,7 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
 
         let doctor = null;
 
-        const regNo = doctorData.registrationNumber || `WBMC-${Date.now().toString().slice(-6)}`;
+        const regNo = doctorData.registrationNumber ? String(doctorData.registrationNumber).trim() : null;
 
         if (user) {
             doctor = await tx.doctor.findUnique({ where: { userId: user.id } });
@@ -81,7 +81,7 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                         email: user.email,
                         registrationNumber: regNo,
                         qualifications: doctorData.qualifications ?? null,
-                        experienceYears: doctorData.experienceYears || 0,
+                        experienceYears: doctorData.experienceYears ?? null,
                         bio: doctorData.bio,
                     },
                 });
@@ -96,7 +96,7 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                         email: doctorData.email || null,
                         registrationNumber: regNo,
                         qualifications: doctorData.qualifications ?? null,
-                        experienceYears: doctorData.experienceYears || 0,
+                        experienceYears: doctorData.experienceYears ?? null,
                         bio: doctorData.bio,
                     },
                 });
@@ -244,7 +244,7 @@ export const createGlobalDoctorWithAudit = (data: any, specializationIds: string
                     fullName: data.fullName,
                     phone: data.phone ?? null,
                     email: data.email ?? null,
-                    registrationNumber: data.registrationNumber,
+                    registrationNumber: data.registrationNumber ?? null,
                     qualifications: data.qualifications ?? null,
                     experienceYears: data.experienceYears ?? null,
                     bio: data.bio ?? null,
@@ -274,13 +274,20 @@ export const createGlobalDoctorWithAudit = (data: any, specializationIds: string
         { maxWait: 10000, timeout: 30000 }
     );
 
-export const updateGlobalDoctorWithAudit = (id: string, before: any, data: any, specializationIds: string[] | undefined, actor: Actor) =>
+export const updateGlobalDoctorWithAudit = (id: string, before: any, data: any, specializationIds: string[] | undefined, actor: Actor, consultationFeePaise?: number | null) =>
     prisma.$transaction(
         async (tx) => {
             if (specializationIds !== undefined) {
                 await tx.doctorSpecialization.deleteMany({ where: { doctorId: id } });
                 await tx.doctorSpecialization.createMany({
                     data: specializationIds.map((specializationId) => ({ doctorId: id, specializationId })),
+                });
+            }
+
+            if (consultationFeePaise !== undefined) {
+                await tx.pharmacyDoctor.updateMany({
+                    where: { doctorId: id },
+                    data: { consultationFeePaise: consultationFeePaise ?? 0 },
                 });
             }
 

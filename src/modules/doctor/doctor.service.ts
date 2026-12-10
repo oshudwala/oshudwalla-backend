@@ -124,7 +124,7 @@ export const updateGlobalDoctor = async (id: string, body: any, actor: Actor) =>
     }
 
     try {
-        return await doctorRepo.updateGlobalDoctorWithAudit(id, existing, data, uniqueSpecIds, actor);
+        return await doctorRepo.updateGlobalDoctorWithAudit(id, existing, data, uniqueSpecIds, actor, body.consultationFeePaise);
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Update global doctor error:', error);
