@@ -190,3 +190,80 @@ export const sendWebPushToUser = async (
         return { sent: 0, total: 0 };
     }
 };
+
+
+export const sendWebPushToRoles = async (
+    targetRoles: string[],
+    payload: {
+        title: string;
+        body: string;
+        url?: string;
+        tag?: string;
+        data?: Record<string, any>;
+    }
+) => {
+    try {
+        await getOrInitVapidKeys();
+        const normalizedRoles = (targetRoles || []).map((r) => String(r).trim().toUpperCase()).filter(Boolean);
+        const isAll = normalizedRoles.length === 0 || normalizedRoles.includes('ALL');
+
+        const webTokens = await prisma.deviceToken.findMany({
+            where: { platform: 'WEB', isActive: true },
+            select: {
+                id: true,
+                token: true,
+                user: { select: { status: true, role: { select: { name: true } } } },
+            },
+        });
+
+        const matching = webTokens.filter((row) => {
+            if (row.user?.status && row.user.status !== 'ACTIVE') return false;
+            if (isAll) return true;
+            const roleName = String(row.user?.role?.name || '').toUpperCase();
+            return normalizedRoles.includes(roleName);
+        });
+
+        if (matching.length === 0) return { sent: 0, total: 0 };
+
+        const message = JSON.stringify({
+            title: payload.title || 'Oshud Wala',
+            body: payload.body || 'You have a new update.',
+            icon: '/emblem.png',
+            badge: '/emblem.png',
+            tag: payload.tag || `oshud-role-${Date.now()}`,
+            url: payload.url || payload.data?.link || '/',
+            data: payload.data || {},
+        });
+
+        let sent = 0;
+        await Promise.allSettled(
+            matching.map(async (row) => {
+                let parsed: WebPushSubscriptionInput | null = null;
+                try {
+                    const obj = JSON.parse(row.token);
+                    if (obj?.endpoint && obj?.keys?.p256dh && obj?.keys?.auth) parsed = obj;
+                } catch {
+                    return;
+                }
+                if (!parsed) return;
+
+                try {
+                    await webpush.sendNotification(parsed, message, { TTL: 86400, urgency: 'high' });
+                    sent++;
+                } catch (err: any) {
+                    const code = err?.statusCode;
+                    if (code === 404 || code === 410) {
+                        await prisma.deviceToken.update({
+                            where: { id: row.id },
+                            data: { isActive: false, invalidatedAt: new Date(), invalidReason: `WEBPUSH_${code}` },
+                        }).catch(() => {});
+                    }
+                }
+            })
+        );
+
+        return { sent, total: matching.length };
+    } catch {
+        return { sent: 0, total: 0 };
+    }
+};

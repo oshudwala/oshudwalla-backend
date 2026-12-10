@@ -1,6 +1,7 @@
 import { ApiError } from '../../utils/apiError';
 import * as announcementRepo from './announcement.repository';
 import { emitToRoles } from '../../config/socket';
+import { sendWebPushToRoles } from '../../config/webPush';
 
 type Actor = announcementRepo.Actor;
 
@@ -30,9 +31,16 @@ export const createAnnouncement = async (body: any, actor: Actor) => {
             actor
         );
 
-        // Real-time WebSocket broadcast to target roles (or ALL)
+        // Real-time WebSocket + Background Web Push broadcast to target roles (or ALL)
         if (created.isActive) {
             emitToRoles(created.targetRoles, 'announcement_created', created);
+            void sendWebPushToRoles(created.targetRoles, {
+                title: `📢 ${created.title}`,
+                body: created.message,
+                tag: `ann_${created.id}`,
+                url: '/',
+                data: { announcementId: created.id, priority: created.priority },
+            });
         }
 
         return created;

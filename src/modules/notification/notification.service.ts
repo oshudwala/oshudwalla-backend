@@ -1,5 +1,7 @@
 import { ApiError } from '../../utils/apiError';
 import * as notificationRepo from './notification.repository';
+import { emitToUser } from '../../config/socket';
+import { sendWebPushToUser } from '../../config/webPush';
 
 export const registerDeviceToken = async (userId: string, fcmToken: string, deviceType: string, deviceId?: string) => {
     if (!userId) throw new ApiError(401, 'Unauthorized access');
@@ -89,8 +91,9 @@ export const clearRead = async (userId: string) => {
 
 export const createNotification = async (userId: string, data: any) => {
     if (!userId) throw new ApiError(401, 'Unauthorized access');
+    const targetUserId = data.userId || userId;
     const created = await notificationRepo.createInAppNotification({
-        userId: data.userId || userId,
+        userId: targetUserId,
         category: data.category || 'SYSTEM',
         eventType: data.eventType || 'MANUAL_ALERT',
         title: data.title,
@@ -98,5 +101,15 @@ export const createNotification = async (userId: string, data: any) => {
         data: data.data || {},
         priority: data.priority || 'NORMAL',
     });
+
+    emitToUser(targetUserId, 'new_notification', created);
+    void sendWebPushToUser(targetUserId, {
+        title: created.title,
+        body: created.body,
+        tag: created.id,
+        url: data.data?.link || (created.category === 'APPOINTMENT' ? '/appointments' : '/'),
+        data: { notificationId: created.id, ...(data.data || {}) },
+    });
+
     return created;
 };
