@@ -21,6 +21,15 @@ router.patch('/:id/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RE
     const { doctorId, doctorName, pharmacyDoctorId, note } = req.body || {};
     const rx = await prisma.prescription.findUnique({ where: { id: req.params.id } });
     if (!rx) return res.status(404).json({ success: false, message: "Prescription not found" });
+    if (req.user?.role !== "SUPER_ADMIN") {
+      if (!rx.pharmacyId) return res.status(403).json({ success: false, message: "Forbidden" });
+      const staffLink = await prisma.pharmacyStaff.findFirst({
+        where: { userId: req.user?.id, pharmacyId: rx.pharmacyId, isActive: true },
+      });
+      if (!staffLink) {
+        return res.status(403).json({ success: false, message: "You can only manage prescriptions for your own pharmacy" });
+      }
+    }
     let resolvedDoctorName = doctorName || rx.doctorName;
     if (doctorId && !resolvedDoctorName) {
       const doc = await prisma.doctor.findUnique({ where: { id: doctorId }, select: { fullName: true } });
