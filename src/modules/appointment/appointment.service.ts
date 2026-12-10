@@ -98,6 +98,7 @@ export const bookAppointment = async (body: any, actor: Actor) => {
         body: `Your appointment is booked for ${new Date(created.appointmentDate).toISOString().slice(0, 10)}. Your queue token is #${created.tokenNumber}.`,
         priority: 'NORMAL',
         data: {
+            link: '/appointments/my-appointments',
             appointmentId: created.id,
             tokenNumber: created.tokenNumber,
             pharmacyDoctorId: created.pharmacyDoctorId,
@@ -126,6 +127,7 @@ export const bookAppointment = async (body: any, actor: Actor) => {
             staffUserIds.add(pdInfo.doctor.userId);
         }
         const docName = pdInfo?.doctor?.fullName || "Doctor";
+        const doctorUserId = pdInfo?.doctor?.userId;
         for (const uid of staffUserIds) {
             await safeNotify(uid, {
                 eventType: 'NEW_APPOINTMENT_BOOKED',
@@ -133,11 +135,34 @@ export const bookAppointment = async (body: any, actor: Actor) => {
                 body: `New patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
                 priority: 'HIGH',
                 data: {
+                    link: uid === doctorUserId ? '/doctor/appointments' : '/pharmacy',
                     appointmentId: created.id,
                     pharmacyDoctorId: created.pharmacyDoctorId,
                     tokenNumber: created.tokenNumber,
                 },
             });
+        }
+
+        // Also notify active SUPER_ADMIN users
+        const admins = await prisma.user.findMany({
+            where: { status: 'ACTIVE', role: { name: 'SUPER_ADMIN' } },
+            select: { id: true },
+        });
+        for (const admin of admins) {
+            if (admin.id !== created.patientId && !staffUserIds.has(admin.id)) {
+                await safeNotify(admin.id, {
+                    eventType: 'NEW_APPOINTMENT_BOOKED',
+                    title: `New Booking — Token #${created.tokenNumber}`,
+                    body: `Patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
+                    priority: 'HIGH',
+                    data: {
+                        link: '/admin/appointments',
+                        appointmentId: created.id,
+                        pharmacyDoctorId: created.pharmacyDoctorId,
+                        tokenNumber: created.tokenNumber,
+                    },
+                });
+            }
         }
     } catch (e) {
         console.warn("[Clinic Booking Notify Warning]:", (e as any)?.message || e);

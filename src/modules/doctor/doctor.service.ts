@@ -1,3 +1,4 @@
+import { sendWebPushToRoles } from '../../config/webPush';
 import { RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as doctorRepo from './doctor.repository';
@@ -80,7 +81,15 @@ export const createGlobalDoctor = async (body: any, actor: Actor) => {
     };
 
     try {
-        return await doctorRepo.createGlobalDoctorWithAudit(data, uniqueSpecIds, actor);
+        const created = await doctorRepo.createGlobalDoctorWithAudit(data, uniqueSpecIds, actor);
+        void sendWebPushToRoles(['SUPER_ADMIN'], {
+            title: 'New Doctor Added',
+            body: `Dr. ${created.fullName} has been added to Oshud Wala.`,
+            url: '/admin/doctors',
+            tag: `doctor_${created.id}`,
+            data: { doctorId: created.id, link: '/admin/doctors' },
+        });
+        return created;
     } catch (error: any) {
         if (error?.code === 'P2002') {
             throw new ApiError(409, 'A doctor with this phone, email, or registrationNumber already exists');
