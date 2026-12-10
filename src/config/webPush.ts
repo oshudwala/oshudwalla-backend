@@ -30,7 +30,6 @@ const getOrInitVapidKeys = async (): Promise<{ publicKey: string; privateKey: st
                     update: { value: { publicKey, privateKey, subject } },
                     create: { key: 'web_push_vapid', value: { publicKey, privateKey, subject } },
                 });
-                console.log('🔐 [WebPush] Auto-generated & saved VAPID keys in PlatformSetting');
             }
         }
 
@@ -77,10 +76,9 @@ export const saveWebPushSubscription = async (
 
     const deviceId = makeWebDeviceId(endpoint);
     const tokenStr = JSON.stringify({ endpoint, keys: { p256dh, auth } });
-    const deviceModel = userAgent ? userAgent.slice(0, 120) : 'Web Browser';
+    const deviceModel = userAgent ? userAgent.slice(0, 120) : 'Chrome Web';
 
     return await prisma.$transaction(async (tx) => {
-        // Reassign if another account previously used this same browser subscription
         await tx.deviceToken.deleteMany({
             where: {
                 token: tokenStr,
@@ -166,7 +164,10 @@ export const sendWebPushToUser = async (
                 if (!parsed) return;
 
                 try {
-                    await webpush.sendNotification(parsed, message, { TTL: 86400 });
+                    await webpush.sendNotification(parsed, message, {
+                        TTL: 86400,
+                        urgency: 'high',
+                    });
                     sent++;
                 } catch (err: any) {
                     const code = err?.statusCode;
@@ -179,16 +180,13 @@ export const sendWebPushToUser = async (
                                 invalidReason: `WEBPUSH_${code}`,
                             },
                         }).catch(() => {});
-                    } else {
-                        console.warn(`[WebPush] Failed for token ${row.id}:`, err?.message || code);
                     }
                 }
             })
         );
 
         return { sent, total: webTokens.length };
-    } catch (err: any) {
-        console.warn('[WebPush] Dispatch warning:', err?.message || err);
+    } catch {
         return { sent: 0, total: 0 };
     }
 };
