@@ -47,12 +47,16 @@ const normalizePrescriptionDeliveryAddress = (body: any, patientUser: any) => {
 
 export const submitPrescription = async (body: any, actor: Actor) => {
     try {
-        let targetPharmacyId = body.pharmacyId || null;
+        let targetPharmacyId = body.pharmacyId ? String(body.pharmacyId).trim() : null;
         if (targetPharmacyId) {
             const ph = await repo.findPharmacyById(targetPharmacyId);
-            if (!ph || ph.status !== 'ACTIVE') targetPharmacyId = null;
-        }
-        if (!targetPharmacyId) {
+            if (!ph) {
+                throw new ApiError(404, 'Selected pharmacy not found');
+            }
+            if (ph.status !== 'ACTIVE') {
+                throw new ApiError(400, 'Selected pharmacy is currently inactive and cannot accept prescriptions');
+            }
+        } else {
             const primary = await repo.findPrimaryMedicinePharmacy();
             if (!primary) throw new ApiError(400, 'No active Primary Pharmacy configured');
             targetPharmacyId = primary.id;
@@ -139,7 +143,6 @@ export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor)
 
 export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
     await purgeExpiredPrescriptions();
-    const primary = await repo.findPrimaryMedicinePharmacy();
 
     if (actor.role === 'SUPER_ADMIN') {
         return await repo.listAllPrescriptions();
@@ -148,15 +151,11 @@ export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
     const staff = await repo.findStaffPharmacyByUserId(actor.id);
     const pharmacyId = staff?.pharmacyId;
 
-    if (pharmacyId) {
-        return await repo.listPharmacyPrescriptions(pharmacyId);
+    if (!pharmacyId) {
+        return [];
     }
 
-    if (primary) {
-        return await repo.listPharmacyPrescriptions(primary.id);
-    }
-
-    return [];
+    return await repo.listPharmacyPrescriptions(pharmacyId);
 };
 
 export const reviewPrescription = async (
