@@ -129,10 +129,7 @@ export const getMyPrescriptions = async (patientId: string) => {
 
 export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor) => {
     await purgeExpiredPrescriptions();
-    const primary = await repo.findPrimaryMedicinePharmacy();
-    if (primary && primary.id !== pharmacyId && actor.role !== 'SUPER_ADMIN') {
-        return [];
-    }
+    // Any active pharmacy can view prescriptions assigned to it
     if (actor.role !== 'SUPER_ADMIN') {
         const link = await repo.findActiveOwnerLink(actor.id, pharmacyId);
         if (!link) throw new ApiError(403, 'You can only view prescriptions for your own pharmacy');
