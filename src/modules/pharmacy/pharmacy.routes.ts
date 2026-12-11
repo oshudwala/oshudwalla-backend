@@ -93,7 +93,7 @@ router.get('/:id', getPharmacyById);
 router.use(authenticate);
 
 // SUPER_ADMIN ONLY ROUTES
-router.post('/admin-create', authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'pharmacies', targetBodyKey: 'logoUrl', nameFromBody: 'name' }), validate(createPharmacySchema), createNewPharmacy);
+router.post('/admin-create', authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'pharmacy', targetBodyKey: 'logoUrl', nameFromBody: 'name' }), validate(createPharmacySchema), createNewPharmacy);
 router.put('/admin-primary/:id', authorizeRoles('SUPER_ADMIN'), makePharmacyPrimary);
 router.patch('/:id/primary', authorizeRoles('SUPER_ADMIN'), makePharmacyPrimary);
 router.put('/admin-update/:id', authorizeRoles('SUPER_ADMIN'), validate(adminUpdatePharmacySchema), adminUpdatePharmacy);
@@ -112,6 +112,6 @@ router.patch('/:id/receptionists/:staffId/status', authorizeRoles('SUPER_ADMIN')
 router.patch('/:id/receptionists/:staffId/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), assignReceptionistDoctor);
 router.patch('/:id/receptionists/:staffId/password', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), changeReceptionistPassword);
 router.delete('/:id/receptionists/:staffId', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), deleteReceptionist);
-router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), autoUpload({ folder: 'pharmacies', targetBodyKey: 'logoUrl', nameFromBody: 'name' }), validate(updatePharmacySchema), updatePharmacyProfile);
+router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY'), autoUpload({ folder: 'pharmacy', targetBodyKey: 'logoUrl', nameFromBody: 'name' }), validate(updatePharmacySchema), updatePharmacyProfile);
 
 export default router;

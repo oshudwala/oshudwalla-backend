@@ -12,8 +12,8 @@ router.get('/', c.listPublicPromotions);
 
 // Super Admin management
 router.get('/admin', authenticate, authorizeRoles('SUPER_ADMIN'), c.listAdminPromotions);
-router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'promotions', targetBodyKey: 'imageUrl', nameFromBody: 'heading' }), validate(createPromotionSchema), c.createPromotion);
-router.put('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'promotions', targetBodyKey: 'imageUrl', nameFromBody: 'heading' }), validate(updatePromotionSchema), c.updatePromotion);
+router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'promotion', targetBodyKey: 'imageUrl', nameFromBody: 'heading' }), validate(createPromotionSchema), c.createPromotion);
+router.put('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), autoUpload({ folder: 'promotion', targetBodyKey: 'imageUrl', nameFromBody: 'heading' }), validate(updatePromotionSchema), c.updatePromotion);
 router.delete('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), validate(promotionIdParamSchema), c.deletePromotion);
 
 export default router;

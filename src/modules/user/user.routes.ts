@@ -60,7 +60,7 @@ router.get('/me', getMyProfile);
  *       200:
  *         description: Profile updated successfully
  */
-router.put('/profile', autoUpload({ folder: 'profiles', targetBodyKey: 'avatarUrl', nameFromBody: 'fullName' }), validate(updateProfileSchema), updateMyProfile);
+router.put('/profile', autoUpload({ folder: 'role-profile', targetBodyKey: 'avatarUrl', nameFromBody: 'fullName' }), validate(updateProfileSchema), updateMyProfile);
 
 
 /**

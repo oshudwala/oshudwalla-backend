@@ -58,8 +58,23 @@ export const autoUpload = (options: AutoUploadOptions) => {
                     const fileName = options.nameFromBody ? req.body?.[options.nameFromBody] : undefined;
                     const oldStorageKey = req.body?.oldStorageKey as string | undefined;
 
+                    let resolvedFolder = options.folder;
+                    if (resolvedFolder === 'role-profile') {
+                        const userRole = String((req as any).user?.role || '').toUpperCase();
+                        if (userRole === 'DOCTOR') resolvedFolder = 'doctor';
+                        else if (userRole === 'DELIVERY_PARTNER' || userRole === 'RIDER') resolvedFolder = 'rider';
+                        else if (userRole === 'PHARMACY') resolvedFolder = 'pharmacy';
+                        else if (userRole === 'RECEPTIONIST' || userRole === 'CLINIC') resolvedFolder = 'clinic';
+                        else resolvedFolder = 'profile';
+                    } else if (resolvedFolder === 'pharmacy') {
+                        const isClinicOnly =
+                            (req.body?.hasClinicService === true || req.body?.hasClinicService === 'true') &&
+                            (req.body?.hasMedicineService === false || req.body?.hasMedicineService === 'false');
+                        if (isClinicOnly) resolvedFolder = 'clinic';
+                    }
+
                     const uploaded = await uploadBufferToCloudinary(file, {
-                        folder: options.folder,
+                        folder: resolvedFolder,
                         fileName,
                         oldStorageKey,
                     });
