@@ -49,14 +49,7 @@ export const uploadBufferToCloudinary = async (
     const sizeBytes = file.size || file.buffer?.length || 0;
 
     if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
-        const localKey = `mock_upload_${Date.now()}_${checksumSha256.slice(0, 12)}`;
-        return {
-            url: `data:${mimeType};base64,${file.buffer.toString('base64')}`,
-            storageKey: localKey,
-            mimeType,
-            sizeBytes,
-            checksumSha256,
-        };
+        throw new ApiError(500, 'Cloudinary storage is not configured');
     }
 
     const cleanFileName = options?.fileName ? slugifyName(options.fileName) : undefined;
@@ -98,14 +91,7 @@ export const uploadBufferToCloudinary = async (
             checksumSha256,
         };
     } catch (uploadErr: any) {
-        console.warn('Cloudinary upload notice, using secure data payload fallback:', uploadErr?.message || uploadErr);
-        const fallbackKey = `prescription_${Date.now()}_${checksumSha256.slice(0, 12)}`;
-        return {
-            url: `data:${mimeType};base64,${file.buffer.toString('base64')}`,
-            storageKey: fallbackKey,
-            mimeType,
-            sizeBytes,
-            checksumSha256,
-        };
+        console.error('Cloudinary upload failed:', uploadErr?.message || uploadErr);
+        throw new ApiError(500, 'Failed to upload file to Cloudinary');
     }
 };
