@@ -22,6 +22,60 @@ interface AutoUploadOptions {
     nameFromBody?: string;
 }
 
+
+const resolveUploadFolder = (baseFolder: string, req: Request): string => {
+    if (baseFolder === 'role-profile') {
+        const userRole = String((req as any).user?.role || '').toUpperCase();
+        if (userRole === 'DOCTOR') return 'doctor';
+        if (userRole === 'DELIVERY_PARTNER' || userRole === 'RIDER') return 'rider';
+        if (userRole === 'PHARMACY') return 'pharmacy';
+        if (userRole === 'RECEPTIONIST' || userRole === 'CLINIC') return 'clinic';
+        return 'profile';
+    }
+    if (baseFolder === 'pharmacy') {
+        const isClinicOnly =
+            (req.body?.hasClinicService === true || req.body?.hasClinicService === 'true') &&
+            (req.body?.hasMedicineService === false || req.body?.hasMedicineService === 'false');
+        if (isClinicOnly) return 'clinic';
+    }
+    return baseFolder;
+};
+
+const uploadBase64IfPresent = async (req: Request, options: AutoUploadOptions) => {
+    if (!req.body || typeof req.body !== 'object') return;
+    const candidateKeys = Array.from(new Set([options.targetBodyKey, 'avatarUrl', 'photoUrl', 'imageUrl', 'logoUrl']));
+    for (const key of candidateKeys) {
+        const val = req.body[key];
+        if (typeof val === 'string' && val.startsWith('data:image/') && val.includes(';base64,')) {
+            const match = val.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+            if (!match) continue;
+            const mimeType = match[1];
+            const buffer = Buffer.from(match[2], 'base64');
+            const fakeFile = {
+                buffer,
+                mimetype: mimeType,
+                size: buffer.length,
+                originalname: `upload.${mimeType.split('/')[1] || 'jpg'}`,
+            } as Express.Multer.File;
+
+            const fileName = options.nameFromBody ? req.body?.[options.nameFromBody] : undefined;
+            const oldStorageKey = req.body?.oldStorageKey as string | undefined;
+            const resolvedFolder = resolveUploadFolder(options.folder, req);
+
+            const uploaded = await uploadBufferToCloudinary(fakeFile, {
+                folder: resolvedFolder,
+                fileName,
+                oldStorageKey,
+            });
+
+            req.body[key] = uploaded.url;
+            if (key !== options.targetBodyKey && !req.body[options.targetBodyKey]) {
+                req.body[options.targetBodyKey] = uploaded.url;
+            }
+        }
+    }
+};
+
 export const autoUpload = (options: AutoUploadOptions) => {
     const multerMiddleware = upload.fields([
         { name: 'photo', maxCount: 1 },
@@ -29,9 +83,14 @@ export const autoUpload = (options: AutoUploadOptions) => {
         { name: 'file', maxCount: 1 },
     ]);
 
-    return (req: Request, res: Response, next: NextFunction) => {
+    return async (req: Request, res: Response, next: NextFunction) => {
         if (!req.is('multipart/form-data')) {
-            return next();
+            try {
+                await uploadBase64IfPresent(req, options);
+                return next();
+            } catch (uploadErr) {
+                return next(uploadErr);
+            }
         }
 
         multerMiddleware(req, res, async (err: any) => {
