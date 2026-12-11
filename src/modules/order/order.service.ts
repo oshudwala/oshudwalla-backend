@@ -149,9 +149,7 @@ export const getPharmacyOrders = async (first?: any, second?: any) => {
         return orderRepo.listPharmacyOrders(staff.pharmacyId);
     }
 
-    const primary = await orderRepo.findPrimaryPharmacy();
-    if (!primary) return [];
-    return orderRepo.listPharmacyOrders(primary.id);
+    return [];
 };
 
 export const getOrderDetails = async (orderId: string, actor: Actor) => {
