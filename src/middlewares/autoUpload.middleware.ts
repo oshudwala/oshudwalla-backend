@@ -123,7 +123,7 @@ export const autoUploadPrescriptionFiles = () => {
                 if (incomingFiles.length > 0) {
                     const uploadedFiles = await Promise.all(
                         incomingFiles.map((f) =>
-                            uploadBufferToCloudinary(f, { folder: 'prescriptions' })
+                            uploadBufferToCloudinary(f, { folder: 'prescription' })
                         )
                     );
 
