@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import { Response, Request, NextFunction } from 'express';
 import { RoleName } from '@prisma/client';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiResponse } from '../../utils/ApiResponse';
@@ -28,3 +28,12 @@ export const updateProduct = asyncHandler(async (req: AuthRequest, res: Response
     const data = await service.updateProduct(req.params.id, req.body, actorOf(req));
     res.status(200).json(new ApiResponse(200, data, 'Product updated'));
 });
+
+export const deleteProduct = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        const result = await service.deleteProduct(String(req.params.id));
+        res.status(200).json({ success: true, message: 'Product removed successfully', data: result });
+    } catch (error) {
+        next(error);
+    }
+};

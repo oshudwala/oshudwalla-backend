@@ -11,4 +11,6 @@ router.get('/:id', validate(getProductSchema), c.getProduct);
 router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), validate(createProductSchema), c.createProduct);
 router.put('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), validate(updateProductSchema), c.updateProduct);
 
+router.delete('/:id', authenticate, authorizeRoles('SUPER_ADMIN'), c.deleteProduct);
+
 export default router;

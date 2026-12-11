@@ -123,3 +123,20 @@ export const updateProduct = async (id: string, body: any, actor: Actor) => {
 
     return await repo.updateWithAudit(id, existing, data, actor);
 };
+
+
+export const deleteProduct = async (id: string) => {
+    const existing = await prisma.product.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, 'Product not found');
+    try {
+        await prisma.product.delete({ where: { id } });
+        return { id, deleted: true };
+    } catch (err: any) {
+        // If referenced by existing orders/inventory, soft-deactivate so historical orders stay intact
+        if (err?.code === 'P2003') {
+            await prisma.product.update({ where: { id }, data: { isActive: false } });
+            return { id, deleted: false, deactivated: true };
+        }
+        throw err;
+    }
+};

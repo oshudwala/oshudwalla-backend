@@ -210,5 +210,20 @@ export const deleteCategory = async (id: string, actor: Actor) => {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
     const existing = isUuid ? await repo.findById(id) : await prisma.category.findUnique({ where: { slug: id } });
     if (!existing) return null;
-    return await repo.deleteWithAudit(existing.id, existing, actor);
+
+    // Detach child categories first
+    await prisma.category.updateMany({
+        where: { parentId: existing.id },
+        data: { parentId: null },
+    });
+
+    try {
+        return await repo.deleteWithAudit(existing.id, existing, actor);
+    } catch (err: any) {
+        // If products still reference this category, soft-deactivate cleanly instead of crashing
+        if (err?.code === 'P2003') {
+            return await repo.updateWithAudit(existing.id, existing, { isActive: false }, actor);
+        }
+        throw err;
+    }
 };
