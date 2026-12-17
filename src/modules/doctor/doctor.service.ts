@@ -25,10 +25,12 @@ export const fetchPharmacyDoctors = async (pharmacyId: string) => {
 const attachDoctorImages = async (docs: any | any[]) => {
     try {
         const settings = await prisma.platformSetting.findMany({
-            where: { key: { in: ['doctor_images', 'doctor_fees'] } },
+            where: { key: { in: ['doctor_images', 'doctor_fees', 'doctor_duty_statuses'] } },
         });
         const imgSetting = settings.find((s) => s.key === 'doctor_images');
         const feeSetting = settings.find((s) => s.key === 'doctor_fees');
+        const dutySetting = settings.find((s) => s.key === 'doctor_duty_statuses');
+        const dutyMap = (dutySetting?.value && typeof dutySetting.value === 'object' ? dutySetting.value : {}) as Record<string, any>;
         const imgMap = (imgSetting?.value && typeof imgSetting.value === 'object' ? imgSetting.value : {}) as Record<string, string>;
         const feeMap = (feeSetting?.value && typeof feeSetting.value === 'object' ? feeSetting.value : {}) as Record<string, number>;
 
@@ -38,9 +40,14 @@ const attachDoctorImages = async (docs: any | any[]) => {
             const assignedFee = d.pharmacies?.[0]?.consultationFeePaise;
             const storedFee = feeMap[d.id] ?? (d.userId ? feeMap[d.userId] : undefined);
             const resolvedFee = assignedFee ?? storedFee ?? d.consultationFeePaise ?? null;
+            const pdId = d.pharmacies?.[0]?.id;
+            const rawDuty = (pdId && dutyMap[pdId]?.status) || dutyMap[d.id]?.status || (d.userId ? dutyMap[d.userId]?.status : null) || 'AVAILABLE';
+            const dutyStatus = rawDuty === 'ON_BREAK' ? 'AVAILABLE' : rawDuty;
             return {
                 ...d,
                 imageUrl: resolved,
+                dutyStatus,
+                isUnavailable: dutyStatus === 'OFFLINE',
                 ...(resolvedFee !== null ? { consultationFeePaise: resolvedFee } : {}),
             };
         };

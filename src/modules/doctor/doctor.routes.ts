@@ -168,9 +168,9 @@ router.patch('/availability/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'REC
         const id = String(req.params.id || '').trim();
         const status = String(req.body?.status || '').toUpperCase();
         const doctorId = req.body?.doctorId ? String(req.body.doctorId).trim() : null;
-        const allowed = new Set(['AVAILABLE', 'ON_BREAK', 'OFFLINE', 'IN_CONSULTATION']);
+        const allowed = new Set(['AVAILABLE', 'OFFLINE', 'IN_CONSULTATION']);
         if (!id || !allowed.has(status)) {
-            return res.status(400).json({ success: false, message: 'Valid id and status (AVAILABLE, ON_BREAK, OFFLINE, IN_CONSULTATION) are required' });
+            return res.status(400).json({ success: false, message: 'Valid id and status (AVAILABLE, OFFLINE, IN_CONSULTATION) are required' });
         }
         const { prisma } = await import('../../config/prisma');
         const existing = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
