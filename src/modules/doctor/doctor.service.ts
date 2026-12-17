@@ -195,7 +195,7 @@ export const assignDoctorToPharmacy = async (body: any, actor: Actor) => {
     if (pharmacy.status !== 'ACTIVE') throw new ApiError(400, 'Pharmacy is not ACTIVE');
 
     if (actor.role !== 'SUPER_ADMIN') {
-        const link = await doctorRepo.findActiveOwnerLink(actor.id, body.pharmacyId);
+        const link = await doctorRepo.findActiveStaffLink(actor.id, body.pharmacyId);
         if (!link) throw new ApiError(403, 'You can only assign doctors to your own pharmacy');
     }
 
@@ -215,7 +215,7 @@ export const setAssignmentStatus = async (assignmentId: string, isActive: boolea
     if (!assignment) throw new ApiError(404, 'Doctor assignment not found');
 
     if (actor.role !== 'SUPER_ADMIN') {
-        const link = await doctorRepo.findActiveOwnerLink(actor.id, assignment.pharmacyId);
+        const link = await doctorRepo.findActiveStaffLink(actor.id, assignment.pharmacyId);
         if (!link) throw new ApiError(403, 'You can only manage doctor assignments for your own pharmacy');
     }
 

@@ -363,16 +363,15 @@ export const updateAppointmentStatus = async (
 
     await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
 
-    // Enforce strict terminal state lock: COMPLETED, CANCELLED, and NO_SHOW can never be modified or cancelled
-    if (
-        appointment.status === 'COMPLETED' ||
-        appointment.status === 'CANCELLED' ||
-        appointment.status === 'NO_SHOW'
-    ) {
-        throw new ApiError(
-            400,
-            `Appointment is already ${appointment.status} and cannot be modified or cancelled`
-        );
+    // Keep CANCELLED strictly locked, but allow clinic to recall skipped (NO_SHOW) or completed tokens
+    if (appointment.status === 'CANCELLED') {
+        throw new ApiError(400, 'Appointment is already CANCELLED and cannot be modified');
+    }
+    if (appointment.status === 'NO_SHOW' && !['IN_CONSULTATION', 'CHECKED_IN', 'BOOKED'].includes(status)) {
+        throw new ApiError(400, 'Skipped appointment can only be recalled back to active consultation or waiting queue');
+    }
+    if (appointment.status === 'COMPLETED' && status !== 'IN_CONSULTATION') {
+        throw new ApiError(400, 'Completed appointment can only be recalled to IN_CONSULTATION');
     }
 
     // Prevent duplicate status transitions

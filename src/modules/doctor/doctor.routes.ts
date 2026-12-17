@@ -55,6 +55,13 @@ const clearDoctorPublicCache = (_req: any, _res: any, next: any) => {
 
 // Public global doctor directory & doctor details
 router.get('/', cachePublicDoctorGet, listGlobalDoctors);
+router.get('/availability', async (_req, res, next) => {
+    try {
+        const { prisma } = await import('../../config/prisma');
+        const setting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
+        res.status(200).json({ success: true, data: (setting?.value as Record<string, any>) || {} });
+    } catch (e) { next(e); }
+});
 router.get('/:id', cachePublicDoctorGet, validate(getDoctorByIdSchema), getDoctorById);
 
 // Protected routes below
@@ -154,6 +161,40 @@ router.delete('/assign/:assignmentId', authorizeRoles('SUPER_ADMIN', 'PHARMACY',
 });
 
 router.patch('/assign/:assignmentId/status', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateAssignmentStatusSchema), updateAssignmentStatus);
+
+// Persist clinic/doctor live availability status (AVAILABLE | ON_BREAK | OFFLINE | IN_CONSULTATION)
+router.patch('/availability/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'), async (req, res, next) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        const status = String(req.body?.status || '').toUpperCase();
+        const doctorId = req.body?.doctorId ? String(req.body.doctorId).trim() : null;
+        const allowed = new Set(['AVAILABLE', 'ON_BREAK', 'OFFLINE', 'IN_CONSULTATION']);
+        if (!id || !allowed.has(status)) {
+            return res.status(400).json({ success: false, message: 'Valid id and status (AVAILABLE, ON_BREAK, OFFLINE, IN_CONSULTATION) are required' });
+        }
+        const { prisma } = await import('../../config/prisma');
+        const existing = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
+        const map: Record<string, any> =
+            existing?.value && typeof existing.value === 'object' && !Array.isArray(existing.value)
+                ? { ...(existing.value as Record<string, any>) }
+                : {};
+        const entry = { status, updatedAt: new Date().toISOString(), updatedBy: (req as any).user?.userId || null };
+        map[id] = entry;
+        if (doctorId) map[doctorId] = entry;
+        await prisma.platformSetting.upsert({
+            where: { key: 'doctor_duty_statuses' },
+            update: { value: map as any, updatedBy: (req as any).user?.userId || null },
+            create: { key: 'doctor_duty_statuses', value: map as any, updatedBy: (req as any).user?.userId || null },
+        });
+        doctorPublicCache.clear();
+        clearPharmacyPublicCache();
+        try {
+            const { getIO } = await import('../../config/socket');
+            getIO()?.emit('doctor-availability:changed', { id, doctorId, status });
+        } catch {}
+        return res.status(200).json({ success: true, data: { id, doctorId, status, statuses: map } });
+    } catch (e) { return next(e); }
+});
 
 // Single doctor profile update (Admin or linked Pharmacy/Clinic Receptionist)
 router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateGlobalDoctorSchema), updateGlobalDoctor);

@@ -205,6 +205,11 @@ export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
         where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true },
     });
 
+export const findActiveStaffLink = (userId: string, pharmacyId: string) =>
+    prisma.pharmacyStaff.findFirst({
+        where: { userId, pharmacyId, isActive: true },
+    });
+
 export const findStaffAccessToDoctor = (userId: string, doctorId: string) =>
     prisma.pharmacyStaff.findFirst({
         where: {
