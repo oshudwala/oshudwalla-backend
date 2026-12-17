@@ -125,7 +125,7 @@ export const syncCategoryItemsToProducts = async (rawMap: any) => {
                         description: descriptionMeta,
                         packSize: item.packSize || item.form || 'Pack',
                         requiresPrescription: requiresRx,
-                        imageUrls: item.image ? [String(item.image)] : product.imageUrls,
+                        imageUrls: item.image !== undefined ? (item.image ? [String(item.image)] : []) : product.imageUrls,
                         isActive: item.inStock !== false,
                     },
                 });

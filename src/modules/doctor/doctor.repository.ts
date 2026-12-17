@@ -87,7 +87,7 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                 });
             }
         } else {
-            doctor = await tx.doctor.findFirst({ where: { OR: searchConditions } });
+            doctor = searchConditions.length > 0 ? await tx.doctor.findFirst({ where: { OR: searchConditions } }) : null;
             if (!doctor) {
                 doctor = await tx.doctor.create({
                     data: {
