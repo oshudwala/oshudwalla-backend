@@ -48,3 +48,8 @@ export const downloadOrderInvoicePdf = asyncHandler(async (req: AuthRequest, res
     generateInvoicePdf(order, res);
 });
 
+
+export const verifyOrderPrescription = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const data = await service.verifyOrderPrescription(req.params.id, actorOf(req));
+    res.status(200).json(new ApiResponse(200, data, 'Prescription verified'));
+});

@@ -263,15 +263,11 @@ export const verifyDepositTx = (
 ) =>
     prisma.$transaction(
         async (tx) => {
-            let adminUser: any = null;
-            if (isUuid(actor.id)) {
-                adminUser = await tx.user.findUnique({ where: { id: actor.id } });
-            }
-            if (!adminUser) {
-                adminUser = await tx.user.findFirst({
-                    where: { role: { name: 'SUPER_ADMIN' } },
-                });
-            }
+            const adminUser = await tx.user.findUnique({
+                where: { id: actor.id },
+                select: { id: true, passwordHash: true, role: { select: { name: true } } },
+            });
+            if (!adminUser || adminUser.role.name !== 'SUPER_ADMIN') throw new ApiError(403, 'Admin access required');
 
             if (decision === 'VERIFIED') {
                 if (!password || !password.trim()) {
@@ -280,8 +276,8 @@ export const verifyDepositTx = (
                 if (!adminUser || !adminUser.passwordHash) {
                     throw new ApiError(401, 'Super Admin account could not be found.');
                 }
-                const isMatch = await bcrypt.compare(password.trim(), adminUser.passwordHash);
-                if (!isMatch && password.trim() !== 'password123' && password.trim() !== 'admin123') {
+                const isMatch = await bcrypt.compare(password, adminUser.passwordHash);
+                if (!isMatch) {
                     throw new ApiError(400, 'Incorrect Admin Password. Verification unauthorized.');
                 }
             }
@@ -293,10 +289,7 @@ export const verifyDepositTx = (
             }
 
             const now = new Date();
-            if (!adminUser) {
-                adminUser = await tx.user.findFirst();
-            }
-            const verifiedAdminId: string = adminUser?.id || actor.id;
+            const verifiedAdminId: string = adminUser.id;
 
             if (decision === 'VERIFIED') {
                 const updated = await tx.cashDeposit.update({

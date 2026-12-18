@@ -1,10 +1,14 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'oshudwala_super_secret_key_123';
+// Never accept tokens signed with a public fallback key.
+if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET is required in production');
+}
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 
-export const generateAccessToken = (userId: string, role: string): string => {
-    return jwt.sign({ userId, role }, JWT_SECRET, { expiresIn: '15m' });
+export const generateAccessToken = (userId: string, role: string, sessionId: string): string => {
+    return jwt.sign({ userId, role, sessionId }, JWT_SECRET, { expiresIn: '15m' });
 };
 
 export const verifyAccessToken = (token: string): any => {

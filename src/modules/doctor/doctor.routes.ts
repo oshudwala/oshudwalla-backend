@@ -1,3 +1,4 @@
+import { listVisits, addVisit } from './clinicalVisits';
 import { Router } from 'express';
 import {
     onboardDoctor,
@@ -73,6 +74,9 @@ router.use((req, res, next) => {
     }
     next();
 });
+
+router.get('/records/visits', authorizeRoles('DOCTOR', 'SUPER_ADMIN'), listVisits);
+router.post('/records/visits', authorizeRoles('DOCTOR', 'SUPER_ADMIN'), addVisit);
 
 router.post('/', authorizeRoles('SUPER_ADMIN'), validate(createGlobalDoctorSchema), createGlobalDoctor);
 
@@ -173,14 +177,45 @@ router.patch('/availability/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'REC
             return res.status(400).json({ success: false, message: 'Valid id and status (AVAILABLE, OFFLINE, IN_CONSULTATION) are required' });
         }
         const { prisma } = await import('../../config/prisma');
+        const actor = (req as any).user;
+        const keys = new Set([id]);
+        if (actor.role === 'DOCTOR') {
+            const own = await prisma.doctor.findUnique({
+                where: { userId: actor.userId },
+                include: { pharmacies: { where: { isActive: true } } },
+            });
+            keys.clear();
+            keys.add(actor.userId);
+            if (own) {
+                keys.add(own.id);
+                own.pharmacies.forEach(link => keys.add(link.id));
+            }
+            if (!keys.has(id) || (doctorId && !keys.has(doctorId))) return res.sendStatus(403);
+        } else if (actor.role !== 'SUPER_ADMIN') {
+            const link = await prisma.pharmacyDoctor.findFirst({
+                where: {
+                    AND: [
+                        { OR: [{ id }, { doctorId: id }] },
+                        { OR: [
+                            { pharmacy: { staff: { some: { userId: actor.userId, isActive: true } } } },
+                            { receptionists: { some: { receptionistUserId: actor.userId, isActive: true } } },
+                        ] },
+                    ],
+                    isActive: true,
+                },
+                include: { doctor: true },
+            });
+            if (!link || (doctorId && doctorId !== id && doctorId !== link.doctorId)) return res.sendStatus(403);
+            keys.add(link.doctorId);
+            if (link.doctor.userId) keys.add(link.doctor.userId);
+        } else if (doctorId) keys.add(doctorId);
         const existing = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
         const map: Record<string, any> =
             existing?.value && typeof existing.value === 'object' && !Array.isArray(existing.value)
                 ? { ...(existing.value as Record<string, any>) }
                 : {};
         const entry = { status, updatedAt: new Date().toISOString(), updatedBy: (req as any).user?.userId || null };
-        map[id] = entry;
-        if (doctorId) map[doctorId] = entry;
+        keys.forEach(key => { map[key] = entry; });
         await prisma.platformSetting.upsert({
             where: { key: 'doctor_duty_statuses' },
             update: { value: map as any, updatedBy: (req as any).user?.userId || null },

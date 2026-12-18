@@ -35,7 +35,7 @@ export const registerUser = async (data: any, userAgent?: string, ipAddress?: st
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
 
-    const accessToken = generateAccessToken(user.id, user.role.name);
+    const accessToken = generateAccessToken(user.id, user.role.name, session.id);
     const refreshTokenString = generateRefreshTokenString();
 
     await authRepo.saveRefreshToken({
@@ -58,7 +58,7 @@ export const loginUser = async (identifier: string, password: string, userAgent?
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
 
-    const accessToken = generateAccessToken(user.id, user.role.name);
+    const accessToken = generateAccessToken(user.id, user.role.name, session.id);
     const refreshTokenString = generateRefreshTokenString();
 
     await authRepo.saveRefreshToken({
@@ -99,7 +99,7 @@ export const refreshSession = async (refreshToken: string, sessionId: string) =>
 
     await authRepo.markRefreshTokenUsed(activeToken.id);
 
-    const newAccessToken = generateAccessToken(session.user.id, session.user.role.name);
+    const newAccessToken = generateAccessToken(session.user.id, session.user.role.name, session.id);
     const newRefreshTokenString = generateRefreshTokenString();
 
     await authRepo.saveRefreshToken({
@@ -212,7 +212,7 @@ export const registerPatientWithOtp = async (data: any, userAgent?: string, ipAd
     });
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
-    const accessToken = generateAccessToken(user.id, user.role.name);
+    const accessToken = generateAccessToken(user.id, user.role.name, session.id);
     const refreshTokenString = generateRefreshTokenString();
 
     await authRepo.saveRefreshToken({
@@ -309,7 +309,7 @@ export const verifyPatientLoginOtp = async (phone: string, otp: string, userAgen
     await assertAccountActive(user.id);
 
     const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
-    const accessToken = generateAccessToken(user.id, user.role.name);
+    const accessToken = generateAccessToken(user.id, user.role.name, session.id);
     const refreshTokenString = generateRefreshTokenString();
 
     await authRepo.saveRefreshToken({

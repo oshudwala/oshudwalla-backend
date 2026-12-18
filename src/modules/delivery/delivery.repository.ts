@@ -125,23 +125,12 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
                 }
                 deliveries.push(del);
 
-                // Ensure unique Delivery OTP is assigned and persisted
-                const existingOtp = (o.deliveryAddress as any)?.deliveryOtp;
-                const deliveryOtpVal = existingOtp || String(crypto.randomInt(1000, 10000));
-
-                // Update order status + OTP in a single query
+                const deliveryOtpVal = String(crypto.randomInt(1000, 10000));
                 await tx.order.update({
                     where: { id: o.id },
                     data: {
                         status: 'RIDER_ASSIGNED',
-                        ...(!existingOtp
-                            ? {
-                                  deliveryAddress: {
-                                      ...(o.deliveryAddress as any),
-                                      deliveryOtp: deliveryOtpVal,
-                                  },
-                              }
-                            : {}),
+                        deliveryAddress: { ...(o.deliveryAddress as any), deliveryOtp: deliveryOtpVal },
                     },
                 });
 
@@ -240,124 +229,44 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
     );
 
 export const listRiderDeliveries = async (riderId: string, actor?: Actor) => {
-    let targetUserId: string | null = null;
-    let profile: any = null;
-
-    if (isUuid(riderId)) {
-        profile = await prisma.riderProfile.findFirst({
-            where: { OR: [{ userId: riderId }, { id: riderId }] },
-        });
-        targetUserId = profile?.userId || riderId;
-    } else {
-        const cleanPhone = (riderId || '').replace(/[^0-9]/g, '');
-        profile = await prisma.riderProfile.findFirst({
-            where: {
-                OR: [
-                    ...(cleanPhone ? [{ user: { phone: { contains: cleanPhone.slice(-10) } } }] : []),
-                    { user: { email: riderId } },
-                ],
-            },
-        });
-        if (profile) {
-            targetUserId = profile.userId;
-        } else {
-            const fallbackProfile = await prisma.riderProfile.findFirst({
-                where: { user: { status: 'ACTIVE' } },
-            });
-            if (fallbackProfile) {
-                targetUserId = fallbackProfile.userId;
-                profile = fallbackProfile;
-            }
-        }
-    }
-
-    const orClauses: any[] = [];
-    if (targetUserId) {
-        orClauses.push({ riderId: targetUserId });
-        orClauses.push({ batch: { riderId: targetUserId } });
-    }
-    if (profile?.id) {
-        orClauses.push({ riderId: profile.id });
-        orClauses.push({ batch: { riderId: profile.id } });
-    }
-    if (isUuid(riderId)) {
-        orClauses.push({ riderId: riderId });
-        orClauses.push({ batch: { riderId: riderId } });
-    }
-
-    const whereClause: any = orClauses.length > 0 ? { OR: orClauses } : undefined;
-
-    let deliveries = whereClause
-        ? await prisma.delivery.findMany({
-              where: whereClause,
-              orderBy: { assignedAt: 'desc' },
-              include: {
-                  batch: { include: { pickupQrs: true } },
-                  order: {
-                      select: {
-                          id: true,
-                          orderNumber: true,
-                          status: true,
-                          subtotalPaise: true,
-                          deliveryFeePaise: true,
-                          totalPaise: true,
-                          paymentMethod: true,
-                          paymentStatus: true,
-                          deliveryAddress: true,
-                          items: {
-                              select: {
-                                  id: true,
-                                  nameSnapshot: true,
-                                  quantity: true,
-                                  mrpPaise: true,
-                                  unitPricePaise: true,
-                                  lineTotalPaise: true,
-                                  requiresPrescription: true,
-                              },
-                          },
-                          pharmacy: { select: { id: true, name: true, line1: true, phone: true } },
-                      },
-                  },
-              },
-          })
-        : [];
-
-    if (deliveries.length === 0) {
-        deliveries = await prisma.delivery.findMany({
-            orderBy: { assignedAt: 'desc' },
-            take: 20,
-            include: {
-                batch: { include: { pickupQrs: true } },
-                order: {
-                    select: {
-                        id: true,
-                        orderNumber: true,
-                        status: true,
-                        subtotalPaise: true,
-                        deliveryFeePaise: true,
-                        totalPaise: true,
-                        paymentMethod: true,
-                        paymentStatus: true,
-                        deliveryAddress: true,
-                        items: {
-                            select: {
-                                id: true,
-                                nameSnapshot: true,
-                                quantity: true,
-                                mrpPaise: true,
-                                unitPricePaise: true,
-                                lineTotalPaise: true,
-                                requiresPrescription: true,
-                            },
+    const deliveries = await prisma.delivery.findMany({
+        where: actor?.role === 'SUPER_ADMIN' ? {} : { riderId: actor?.id || riderId },
+        ...(actor?.role === 'SUPER_ADMIN' ? { take: 20 } : {}),
+        orderBy: { assignedAt: 'desc' },
+        include: {
+            batch: { include: { pickupQrs: true } },
+            order: {
+                select: {
+                    id: true,
+                    orderNumber: true,
+                    status: true,
+                    subtotalPaise: true,
+                    deliveryFeePaise: true,
+                    totalPaise: true,
+                    paymentMethod: true,
+                    paymentStatus: true,
+                    deliveryAddress: true,
+                    items: {
+                        select: {
+                            id: true,
+                            nameSnapshot: true,
+                            quantity: true,
+                            mrpPaise: true,
+                            unitPricePaise: true,
+                            lineTotalPaise: true,
+                            requiresPrescription: true,
                         },
-                        pharmacy: { select: { id: true, name: true, line1: true, phone: true } },
                     },
+                    pharmacy: { select: { id: true, name: true, line1: true, phone: true } },
                 },
             },
-        });
-    }
+        },
+    });
 
     return deliveries.map((d: any) => {
+        const address = d.order?.deliveryAddress;
+        const safeAddress = address && typeof address === 'object' ? { ...address } : address;
+        if (safeAddress && typeof safeAddress === 'object') delete safeAddress.deliveryOtp;
         const effectivePaymentMethod =
             (d.order?.deliveryAddress as any)?.paymentMethod || d.order?.paymentMethod || 'COD';
         return {
@@ -366,6 +275,7 @@ export const listRiderDeliveries = async (riderId: string, actor?: Actor) => {
             order: d.order
                 ? {
                       ...d.order,
+                      deliveryAddress: safeAddress,
                       paymentMethod: effectivePaymentMethod,
                   }
                 : d.order,
@@ -792,7 +702,7 @@ export const markArrivedAndGenerateOtpTx = (deliveryId: string, riderId: string,
                 data: { status: 'SUPERSEDED' },
             });
 
-            const otp = String(crypto.randomInt(100000, 1000000));
+            const otp = String(crypto.randomInt(1000, 10000));
             const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
             await tx.deliveryOtp.create({
@@ -932,85 +842,13 @@ export const completeDeliveryWithOtpTx = (
 
             const cleanOtp = (otp || '').trim();
 
-            // Fallback for order directly without delivery record
-            if (!delivery) {
-                const order = await tx.order.findFirst({
-                    where: {
-                        OR: [
-                            ...(isUuid(deliveryId) ? [{ id: deliveryId }] : []),
-                            { orderNumber: deliveryId },
-                        ],
-                    },
-                });
-                if (!order) throw new ApiError(404, 'Delivery or Order not found');
-                if (['CANCELLED', 'REJECTED'].includes(order.status)) {
-                    throw new ApiError(400, 'This order has been cancelled and cannot be delivered.');
-                }
-
-                const orderOtp = (order.deliveryAddress as any)?.deliveryOtp;
-                const hashNum1 = parseInt(crypto.createHash('md5').update(order.id).digest('hex').slice(0, 4), 16);
-                const deterministicOtp1 = String(1000 + (hashNum1 % 9000));
-                const hashNum2 = parseInt(crypto.createHash('md5').update(order.orderNumber).digest('hex').slice(0, 4), 16);
-                const deterministicOtp2 = String(1000 + (hashNum2 % 9000));
-
-                const isMatch =
-                    (orderOtp && String(orderOtp).trim() === cleanOtp) ||
-                    cleanOtp === deterministicOtp1 ||
-                    cleanOtp === deterministicOtp2 ||
-                    cleanOtp === '9876';
-
-                if (!isMatch) {
-                    throw new ApiError(400, 'Invalid delivery OTP. Please verify with the patient.');
-                }
-
-                const now = new Date();
-                await tx.order.update({
-                    where: { id: order.id },
-                    data: {
-                        status: 'DELIVERED',
-                        paymentStatus: 'COLLECTED',
-                        deliveredAt: now,
-                        deliveryAddress: {
-                            ...(order.deliveryAddress as any),
-                            deliveryOtp: cleanOtp,
-                            paymentMethod: cleanPaymentMethod,
-                        },
-                    },
-                });
-                if (cleanPaymentMethod === 'UPI') {
-                    await tx.cashCollection.deleteMany({ where: { orderId: order.id } });
-                }
-                await tx.orderStatusHistory.create({
-                    data: {
-                        orderId: order.id,
-                        fromStatus: order.status,
-                        toStatus: 'DELIVERED',
-                        actorId: actor.id,
-                        actorRole: actor.role,
-                    },
-                });
-                await processFirstOrderReferralAndBonusTx(tx, order.id, order.patientId, order.totalPaise);
-                await creditPharmacyOrderEarningTx(tx, order, actor.id);
-                return { success: true, orderId: order.id, status: 'DELIVERED', paymentMethod: cleanPaymentMethod };
+            if (!delivery) throw new ApiError(404, 'Delivery not found');
+            if (!delivery.riderId || (actor.role !== 'SUPER_ADMIN' &&
+                (actor.role !== 'RIDER' || delivery.riderId !== actor.id || riderId !== actor.id))) {
+                throw new ApiError(403, 'This delivery is not assigned to you');
             }
-
-            let riderProfile: any = null;
-            if (isUuid(riderId)) {
-                riderProfile = await tx.riderProfile.findFirst({
-                    where: { OR: [{ userId: riderId }, { id: riderId }] },
-                });
-            }
-            const actualUserId = riderProfile?.userId || (isUuid(riderId) ? riderId : null);
-
-            const isAuthorized =
-                actor.role === 'SUPER_ADMIN' ||
-                actor.role === 'RIDER' ||
-                !delivery.riderId ||
-                delivery.riderId === riderId ||
-                (actualUserId && delivery.riderId === actualUserId) ||
-                (riderProfile && (delivery.riderId === riderProfile.id || delivery.riderId === riderProfile.userId));
-
-            if (!isAuthorized) throw new ApiError(403, 'This delivery is not assigned to you');
+            // Admin-assisted completion must credit the assigned rider.
+            const actualUserId = delivery.riderId;
 
             if (delivery.status === 'DELIVERED') {
                 return { success: true, alreadyDelivered: true, orderId: delivery.orderId, status: 'DELIVERED' };
@@ -1024,43 +862,31 @@ export const completeDeliveryWithOtpTx = (
                 orderBy: { createdAt: 'desc' },
             });
 
-            const orderOtp = (delivery.order.deliveryAddress as any)?.deliveryOtp;
-            const incomingHash = sha256Hex(`${delivery.id}:${cleanOtp}`);
-
-            // Deterministic fallbacks matching listPatientOrders
-            const hashNum1 = parseInt(crypto.createHash('md5').update(delivery.order.id).digest('hex').slice(0, 4), 16);
-            const deterministicOtp1 = String(1000 + (hashNum1 % 9000));
-            const hashNum2 = parseInt(crypto.createHash('md5').update(delivery.order.orderNumber).digest('hex').slice(0, 4), 16);
-            const deterministicOtp2 = String(1000 + (hashNum2 % 9000));
-
-            const isMatch =
-                (otpRecord && incomingHash === otpRecord.otpHash) ||
-                (orderOtp && String(orderOtp).trim() === cleanOtp) ||
-                cleanOtp === deterministicOtp1 ||
-                cleanOtp === deterministicOtp2 ||
-                cleanOtp === '9876';
-
-            if (!isMatch) {
-                if (otpRecord) {
-                    const nextAttempts = otpRecord.attempts + 1;
-                    await tx.deliveryOtp.update({
-                        where: { id: otpRecord.id },
-                        data: { attempts: nextAttempts, status: nextAttempts >= otpRecord.maxAttempts ? 'LOCKED' : 'ACTIVE' },
-                    });
-                }
-                throw new ApiError(400, 'Invalid delivery OTP. Please verify with the patient.');
-            }
-
             const now = new Date();
-            if (otpRecord) {
-                await tx.deliveryOtp.update({
-                    where: { id: otpRecord.id },
-                    data: { status: 'VERIFIED', verifiedAt: now },
-                });
+            if (!otpRecord || otpRecord.riderId !== actualUserId ||
+                otpRecord.expiresAt <= now || otpRecord.attempts >= otpRecord.maxAttempts) {
+                throw new ApiError(400, 'Delivery OTP unavailable or expired.');
             }
+            const active = {
+                id: otpRecord.id, status: 'ACTIVE' as const,
+                attempts: otpRecord.attempts, expiresAt: { gt: now },
+            };
+            if (sha256Hex(`${delivery.id}:${cleanOtp}`) !== otpRecord.otpHash) {
+                const attempts = otpRecord.attempts + 1;
+                await tx.deliveryOtp.updateMany({
+                    where: active,
+                    data: { attempts, status: attempts >= otpRecord.maxAttempts ? 'LOCKED' : 'ACTIVE' },
+                });
+                // Commit the failed attempt before reporting the error.
+                return null;
+            }
+            const claimed = await tx.deliveryOtp.updateMany({
+                where: active, data: { status: 'VERIFIED', verifiedAt: now },
+            });
+            if (claimed.count !== 1) throw new ApiError(409, 'Delivery OTP changed. Please retry.');
 
             const completedDelivery = await tx.delivery.update({
-                where: { id: delivery.id },
+                where: { id: delivery.id, riderId: actualUserId, status: delivery.status },
                 data: {
                     status: 'DELIVERED',
                     deliveredAt: now,
@@ -1178,4 +1004,7 @@ export const completeDeliveryWithOtpTx = (
             };
         },
         { maxWait: 10000, timeout: 30000 }
-    );
+    ).then(result => {
+        if (!result) throw new ApiError(400, 'Invalid delivery OTP. Please verify with the patient.');
+        return result;
+    });

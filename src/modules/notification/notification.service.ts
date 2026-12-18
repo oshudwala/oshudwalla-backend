@@ -1,3 +1,4 @@
+import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
@@ -92,6 +93,14 @@ export const clearRead = async (userId: string) => {
 export const createNotification = async (userId: string, data: any) => {
     if (!userId) throw new ApiError(401, 'Unauthorized access');
     const targetUserId = data.userId || userId;
+    if (targetUserId !== userId) {
+        const sender = await prisma.user.findUnique({
+            where: { id: userId }, select: { role: { select: { name: true } } },
+        });
+        if (sender?.role.name !== 'SUPER_ADMIN') {
+            throw new ApiError(403, 'You cannot send notifications to another account.');
+        }
+    }
     const created = await notificationRepo.createInAppNotification({
         userId: targetUserId,
         category: data.category || 'SYSTEM',

@@ -1,3 +1,4 @@
+import { getIO } from '../../config/socket';
 import { Request, Response } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiResponse } from '../../utils/ApiResponse';
@@ -21,10 +22,8 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const logout = asyncHandler(async (req: any, res: Response) => {
-    const sessionId = req.body.sessionId || req.user?.sessionId;
-    if (sessionId) {
-        await logoutSession(sessionId);
-    }
+    await logoutSession(req.sessionId);
+    getIO()?.in('session:' + req.sessionId).disconnectSockets(true);
     res.status(200).json(new ApiResponse(200, null, "Logged out successfully"));
 });
 export const sendOtp = asyncHandler(async (req: Request, res: Response) => {

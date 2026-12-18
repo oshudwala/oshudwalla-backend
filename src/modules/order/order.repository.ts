@@ -1,3 +1,5 @@
+import { createAddressSchema } from '../user/address.validation';
+import { lookupActiveProduct } from '../product/catalogLookup';
 import crypto from 'crypto';
 import { OrderStatus, RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
@@ -181,34 +183,17 @@ export const placeOrderFromCartTx = (
                 if (existing) return existing;
             }
 
-            let address = (addressId && isUuid(addressId))
-                ? await tx.address.findFirst({
-                    where: { id: addressId, userId: patientId, deletedAt: null },
-                })
-                : null;
-
-            if (!address) {
+            let address;
+            if (addressId) {
                 address = await tx.address.findFirst({
-                    where: { userId: patientId, deletedAt: null },
-                    orderBy: { isDefault: 'desc' },
+                    where: { id: addressId, userId: patientId, deletedAt: null },
                 });
-            }
-
-            if (!address) {
-                const addrData = typeof passedAddress === 'object' && passedAddress !== null ? passedAddress : {};
-                const user = await tx.user.findUnique({ where: { id: patientId } });
+                if (!address) throw new ApiError(400, 'Selected delivery address is no longer available.');
+            } else {
+                const parsed = createAddressSchema.safeParse({ body: passedAddress });
+                if (!parsed.success) throw new ApiError(400, 'Select or enter a complete delivery address.');
                 address = await tx.address.create({
-                    data: {
-                        userId: patientId,
-                        fullName: addrData.fullName || addrData.recipient || user?.fullName || 'Patient',
-                        phone: addrData.phone || user?.phone || '9999999999',
-                        line1: addrData.line1 || (typeof passedAddress === 'string' && passedAddress.length > 0 ? passedAddress : 'Delivery Address'),
-                        city: addrData.city || 'Kolkata',
-                        state: addrData.state || 'WB',
-                        pincode: addrData.pincode || '700001',
-                        label: 'Home',
-                        isDefault: true,
-                    },
+                    data: { ...parsed.data.body, userId: patientId, isDefault: false },
                 });
             }
 
@@ -217,48 +202,33 @@ export const placeOrderFromCartTx = (
                 include: { items: { include: { product: true } } },
             });
 
-            if (
-                (!cart || cart.items.length === 0) &&
-                passedItems &&
-                Array.isArray(passedItems) &&
-                passedItems.length > 0
-            ) {
-                if (!cart) {
-                    cart = await tx.cart.create({
-                        data: { userId: patientId },
+            if (Array.isArray(passedItems) && passedItems.length) {
+                const requested = new Map<string, number>();
+                for (const item of passedItems) {
+                    const product = await lookupActiveProduct(tx, item.productId || item.id, item.name);
+                    if (!product || requested.has(product.id)) {
+                        throw new ApiError(400, 'Medicine unavailable or ambiguous. Please review your cart.');
+                    }
+                    requested.set(product.id, item.quantity ?? item.qty ?? 1);
+                }
+                if (cart?.items.length) {
+                    if (cart.items.length !== requested.size ||
+                        cart.items.some(item => requested.get(item.productId) !== item.quantity)) {
+                        throw new ApiError(409, 'Your cart has changed. Refresh and review it before checkout.');
+                    }
+                } else {
+                    const saved = cart || await tx.cart.create({ data: { userId: patientId } });
+                    await tx.cartItem.createMany({
+                        data: Array.from(requested, ([productId, quantity]) => ({ cartId: saved.id, productId, quantity })),
+                    });
+                    cart = await tx.cart.findUnique({
+                        where: { id: saved.id },
                         include: { items: { include: { product: true } } },
                     });
                 }
-                for (const it of passedItems) {
-                    const pid = it.productId || it.id;
-                    let prod: any = null;
-                    if (pid && isUuid(pid)) {
-                        prod = await tx.product.findUnique({ where: { id: pid } });
-                    }
-                    if (!prod && it.name) {
-                        prod = await tx.product.findFirst({
-                            where: { name: { equals: String(it.name).trim(), mode: 'insensitive' }, isActive: true },
-                        });
-                    }
-                    if (!prod) {
-                        prod = await tx.product.findFirst({ where: { isActive: true } });
-                    }
-                    if (prod) {
-                        await tx.cartItem.upsert({
-                            where: { cartId_productId: { cartId: cart.id, productId: prod.id } },
-                            update: { quantity: Number(it.quantity || it.qty || 1) },
-                            create: {
-                                cartId: cart.id,
-                                productId: prod.id,
-                                quantity: Number(it.quantity || it.qty || 1),
-                            },
-                        });
-                    }
-                }
-                cart = await tx.cart.findUnique({
-                    where: { id: cart.id },
-                    include: { items: { include: { product: true } } },
-                });
+            }
+            if (cart?.items.some(item => !item.product.isActive)) {
+                throw new ApiError(400, 'A medicine in your cart is no longer available.');
             }
 
             if (!cart || cart.items.length === 0) {
@@ -307,18 +277,6 @@ export const placeOrderFromCartTx = (
                             else if (meta.mrp !== undefined) mrpPaise = Math.round(Number(meta.mrp) * 100);
                         }
                     } catch {}
-                }
-
-                if (passedItems && Array.isArray(passedItems)) {
-                    const match = passedItems.find((p: any) => p.productId === item.productId || p.id === item.productId || p.name === item.product.name);
-                    if (match) {
-                        if (match.price !== undefined || match.sellingPrice !== undefined) {
-                            unitPricePaise = Math.round(Number(match.price || match.sellingPrice) * 100);
-                        }
-                        if (match.mrp !== undefined) {
-                            mrpPaise = Math.round(Number(match.mrp) * 100);
-                        }
-                    }
                 }
 
                 const lineTotalPaise = unitPricePaise * item.quantity;
@@ -597,32 +555,13 @@ const getHistoryTimestamp = (history: any[], statuses: string[]): any => {
 };
 
 export const formatSingleOrder = (o: any) => {
-    let otp = (o.deliveryAddress as any)?.deliveryOtp;
-    if (!otp && o.deliveryOtps && o.deliveryOtps.length > 0) {
-        try {
-            otp = decryptOtp(o.deliveryOtps[0].otpCiphertext);
-        } catch {}
-    }
-    if (!otp) {
-        const hashNum = parseInt(
-            crypto.createHash('md5').update(o.id || o.orderNumber).digest('hex').slice(0, 4),
-            16
-        );
-        otp = String(1000 + (hashNum % 9000));
-    }
-
-    if (!(o.deliveryAddress as any)?.deliveryOtp) {
-        prisma.order
-            .update({
-                where: { id: o.id },
-                data: {
-                    deliveryAddress: {
-                        ...((o.deliveryAddress as any) || {}),
-                        deliveryOtp: otp,
-                    },
-                },
-            })
-            .catch(() => {});
+    let otp = o.delivery ? null : o.deliveryAddress?.deliveryOtp;
+    const active = o.deliveryOtps?.[0];
+    if (active) {
+        otp = null;
+        if (active.expiresAt > new Date() && active.attempts < active.maxAttempts) {
+            try { otp = decryptOtp(active.otpCiphertext); } catch {}
+        }
     }
 
     const subtotal = Number(o.subtotalPaise || 0) / 100;
@@ -1503,6 +1442,9 @@ export const verifyOrderPrescriptionTx = async (orderId: string, actor: Actor) =
             });
             if (!order) throw new ApiError(404, 'Order not found');
 
+            if (!order.prescription || ['REJECTED', 'CANCELLED', 'EXPIRED'].includes(order.prescription.status)) {
+                throw new ApiError(400, 'This order has no valid prescription to verify');
+            }
             const now = new Date();
             await tx.orderItem.updateMany({
                 where: { orderId: order.id },

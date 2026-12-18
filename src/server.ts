@@ -1,12 +1,10 @@
+import 'dotenv/config';
 import http from 'http';
 import app from './app';
 import './modules/notification/notification.worker';
-import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { initSocket } from './config/socket';
 import { startPrescriptionRetentionScheduler } from './modules/prescription/prescription.cleanup';
-
-dotenv.config();
 
 const PORT = process.env.PORT || 5000;
 export const prisma = new PrismaClient();

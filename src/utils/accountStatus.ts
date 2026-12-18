@@ -5,9 +5,9 @@ export const SUSPENDED_MESSAGE =
     'Your account has been suspended by the Super Admin. Please contact the Super Admin for assistance.';
 
 // Throws if the user, their rider profile, or all of their pharmacies/clinics are blocked.
-export const assertAccountActive = async (userId: string) => {
+export const assertAccountActive = async (userId: string, sessionId?: string) => {
     const user = await prisma.user.findUnique({
-        where: { id: userId },
+        where: { id: userId, ...(sessionId ? { sessions: { some: { id: sessionId, revokedAt: null } } } : {}) },
         include: {
             role: true,
             riderProfile: true,
@@ -37,4 +37,5 @@ export const assertAccountActive = async (userId: string) => {
     }
 
     if (blocked) throw new ApiError(403, SUSPENDED_MESSAGE);
+    return user.role.name;
 };

@@ -417,12 +417,7 @@ export const verifyOrderPrescription = async (orderId: string, actor: Actor) => 
 
     if (actor.role !== 'SUPER_ADMIN') {
         const link = await orderRepo.findActiveOwnerLink(actor.id, order.pharmacyId);
-        if (!link) {
-            const primary = await orderRepo.findPrimaryPharmacy();
-            if (!primary || primary.id !== order.pharmacyId) {
-                throw new ApiError(403, 'You can only verify orders for your own pharmacy');
-            }
-        }
+        if (!link) throw new ApiError(403, 'You can only verify orders for your own pharmacy');
     }
 
     return await orderRepo.verifyOrderPrescriptionTx(order.id, actor);

@@ -25,8 +25,10 @@ export const authenticate = async (req: AuthRequest, res: Response, next: NextFu
     }
 
     try {
-        req.user = decoded;
-        await assertAccountActive(req.user!.userId);
+        if (!decoded.sessionId) throw new ApiError(401, 'Session refresh required');
+        const role = await assertAccountActive(decoded.userId, decoded.sessionId);
+        req.user = { userId: decoded.userId, role };
+        req.sessionId = decoded.sessionId;
         next();
     } catch (error) {
         next(error);

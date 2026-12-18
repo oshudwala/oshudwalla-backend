@@ -1,3 +1,5 @@
+import { verifyAccessToken } from '../utils/jwt.util';
+import { assertAccountActive } from '../utils/accountStatus';
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 
@@ -27,29 +29,30 @@ export const initSocket = (httpServer: HttpServer) => {
     transports: ['polling', 'websocket'],
   });
 
-  io.on('connection', (socket: Socket) => {
-    const userId = socket.handshake.auth?.userId || socket.handshake.query?.userId;
-    const role = socket.handshake.auth?.role || socket.handshake.query?.role;
-
-    if (userId && typeof userId === 'string') {
-      socket.join(`user:${userId}`);
-    }
-    if (role && typeof role === 'string') {
-      socket.join(`role:${role.trim().toUpperCase()}`);
-    }
-
-    console.log(`⚡ Socket connected: ${socket.id} | user: ${userId || 'GUEST'} | role: ${role || 'GUEST'}`);
-
-    socket.on('join_user_room', (uid: string) => {
-      if (uid) {
-        socket.join(`user:${uid}`);
-        console.log(`⚡ Socket ${socket.id} joined room user:${uid}`);
+  io.use(async (socket, next) => {
+    const token = socket.handshake.auth?.token;
+    // Guests can receive public broadcasts only.
+    if (!token) return next();
+    try {
+      const { userId, exp, sessionId } = verifyAccessToken(token);
+      if (!sessionId || typeof userId !== 'string' || !userId || !Number.isFinite(exp)) {
+        return next(new Error('Unauthorized'));
       }
-    });
+      const role = await assertAccountActive(userId, sessionId);
+      socket.data.identity = { userId, role, sessionId, expiresAt: exp * 1000 };
+      next();
+    } catch {
+      next(new Error('Unauthorized'));
+    }
+  });
 
-    socket.on('join_role_room', (r: string) => {
-      if (r) socket.join(`role:${String(r).trim().toUpperCase()}`);
-    });
+  io.on('connection', (socket: Socket) => {
+    const identity = socket.data.identity;
+    if (!identity) return;
+    const { userId, role, sessionId, expiresAt } = identity;
+    socket.join(['user:' + userId, 'role:' + role, 'session:' + sessionId]);
+    const timer = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now()));
+    socket.once('disconnect', () => clearTimeout(timer));
   });
 
   console.log('⚡ Socket.io initialized for real-time notifications & announcements');

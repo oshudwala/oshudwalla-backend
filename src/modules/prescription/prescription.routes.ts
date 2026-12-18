@@ -22,9 +22,9 @@ router.patch('/:id/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RE
     const rx = await prisma.prescription.findUnique({ where: { id: req.params.id } });
     if (!rx) return res.status(404).json({ success: false, message: "Prescription not found" });
     if (req.user?.role !== "SUPER_ADMIN") {
-      if (!rx.pharmacyId) return res.status(403).json({ success: false, message: "Forbidden" });
+      if (!req.user?.userId || !rx.pharmacyId) return res.status(403).json({ success: false, message: "Forbidden" });
       const staffLink = await prisma.pharmacyStaff.findFirst({
-        where: { userId: req.user?.id, pharmacyId: rx.pharmacyId, isActive: true },
+        where: { userId: req.user.userId, pharmacyId: rx.pharmacyId, isActive: true },
       });
       if (!staffLink) {
         return res.status(403).json({ success: false, message: "You can only manage prescriptions for your own pharmacy" });
@@ -38,7 +38,7 @@ router.patch('/:id/assign-doctor', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RE
     const cleanNote = (rx.patientNote || "").replace(/\[meta:[^\]]+\]/g, "").trim();
     const metaTag = `[meta:doctorId=${doctorId || ""}|pdId=${pharmacyDoctorId || ""}]`;
     const updated = await prisma.prescription.update({
-      where: { id: rx.id },
+      where: { id: rx.id, pharmacyId: rx.pharmacyId },
       data: {
         doctorName: resolvedDoctorName || null,
         patientNote: [cleanNote, note, metaTag].filter(Boolean).join(" ").trim(),
