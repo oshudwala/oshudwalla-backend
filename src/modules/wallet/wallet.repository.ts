@@ -7,8 +7,54 @@ type Actor = { id: string; role: RoleName };
 
 const ownerTypeForRole = (role: RoleName): WalletOwnerType => {
     if (role === 'RIDER') return 'RIDER';
-    if (role === 'PHARMACY') return 'PHARMACY';
+    if (role === 'PHARMACY' || role === 'RECEPTIONIST') return 'PHARMACY';
     return 'CUSTOMER';
+};
+
+const resolvePharmacyWalletOwnerKey = async (db: any, userId: string): Promise<{ ownerKey: string; walletUserId: string | null }> => {
+    const staff = await db.pharmacyStaff.findFirst({
+        where: { userId, isActive: true },
+        select: { pharmacyId: true },
+    });
+
+    if (!staff?.pharmacyId) {
+        return { ownerKey: `PHARMACY:${userId}`, walletUserId: userId };
+    }
+
+    // Match the exact priority used by creditPharmacyOrderEarningTx
+    const allStaff = await db.pharmacyStaff.findMany({
+        where: { pharmacyId: staff.pharmacyId, isActive: true },
+        select: { userId: true, role: true },
+    });
+
+    const candidateKeys = Array.from(
+        new Set([
+            `PHARMACY:${userId}`,
+            ...allStaff.map((s: any) => `PHARMACY:${s.userId}`),
+            `PHARMACY:${staff.pharmacyId}`,
+        ])
+    );
+
+    const existingWallets = await db.wallet.findMany({
+        where: { ownerKey: { in: candidateKeys } },
+        select: { ownerKey: true, userId: true, balancePaise: true, heldPaise: true },
+    });
+
+    // Prefer the wallet that actually holds balance/activity for this pharmacy
+    const fundedWallet = existingWallets.find((w: any) => w.balancePaise > BigInt(0) || w.heldPaise > BigInt(0));
+    if (fundedWallet) {
+        return { ownerKey: fundedWallet.ownerKey, walletUserId: fundedWallet.userId || userId };
+    }
+
+    const ownerStaff =
+        allStaff.find((s: any) => String(s.role || '').toUpperCase() === 'OWNER') ||
+        allStaff[0];
+
+    if (ownerStaff?.userId) {
+        return { ownerKey: `PHARMACY:${ownerStaff.userId}`, walletUserId: ownerStaff.userId };
+    }
+
+    return { ownerKey: `PHARMACY:${userId}`, walletUserId: userId };
 };
 
 export const serializeBigInts = (obj: any): any =>
@@ -17,11 +63,15 @@ export const serializeBigInts = (obj: any): any =>
 
 export const getOrCreateUserWallet = async (userId: string, role: RoleName) => {
     const ownerType = ownerTypeForRole(role);
-    const ownerKey = `${ownerType}:${userId}`;
+    const resolved =
+        ownerType === 'PHARMACY'
+            ? await resolvePharmacyWalletOwnerKey(prisma, userId)
+            : { ownerKey: `${ownerType}:${userId}`, walletUserId: userId };
+    const ownerKey = resolved.ownerKey;
 
     let wallet = await prisma.wallet.upsert({
         where: { ownerKey },
-        create: { ownerKey, ownerType, userId, balancePaise: BigInt(0), heldPaise: BigInt(0) },
+        create: { ownerKey, ownerType, userId: resolved.walletUserId, balancePaise: BigInt(0), heldPaise: BigInt(0) },
         update: {},
         include: {
             entries: {
@@ -60,10 +110,14 @@ export const requestWithdrawalTx = (
             }
 
             const ownerType = ownerTypeForRole(role);
-            const ownerKey = `${ownerType}:${userId}`;
+            const resolved =
+                ownerType === 'PHARMACY'
+                    ? await resolvePharmacyWalletOwnerKey(tx, userId)
+                    : { ownerKey: `${ownerType}:${userId}`, walletUserId: userId };
+            const ownerKey = resolved.ownerKey;
             const wallet = await tx.wallet.upsert({
                 where: { ownerKey },
-                create: { ownerKey, ownerType, userId, balancePaise: BigInt(0), heldPaise: BigInt(0) },
+                create: { ownerKey, ownerType, userId: resolved.walletUserId, balancePaise: BigInt(0), heldPaise: BigInt(0) },
                 update: {},
             });
 
