@@ -258,11 +258,14 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                 const { prisma } = await import('../../config/prisma');
                 const updates: Promise<any>[] = [];
                 for (const sl of slots as any[]) {
-                    const rule = matching.find(
+                    const rules = matching.filter(
                         (s) => sl.startMinute >= s.startMinute && sl.endMinute <= s.endMinute
                     );
-                    const targetCap = Number(rule?.slotCapacity || 0);
-                    if (rule && sl.status === 'OPEN' && targetCap > Number(sl.capacity || 0)) {
+                    const targetCap = rules.reduce(
+                        (mx, r) => Math.max(mx, Number(r?.slotCapacity || 0)),
+                        0
+                    );
+                    if (rules.length > 0 && sl.status === 'OPEN' && targetCap > Number(sl.capacity || 0)) {
                         sl.capacity = targetCap;
                         updates.push(
                             prisma.appointmentSlot.update({
