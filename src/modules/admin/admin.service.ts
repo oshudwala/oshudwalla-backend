@@ -8,9 +8,56 @@ export const fetchAllUsers = async (page: number = 1, limit: number = 10) => {
     return await adminRepo.getAllUsers(skip, limit);
 };
 
+const syncFacilitySuspensionForUser = async (userId: string, status?: UserStatus) => {
+    if (!status) return;
+    const isBlocked = status === 'SUSPENDED' || status === 'DEACTIVATED';
+    if (isBlocked) {
+        await prisma.session.deleteMany({ where: { userId } }).catch(() => {});
+    }
+
+    const ownedLinks = await prisma.pharmacyStaff.findMany({
+        where: { userId, staffRole: 'OWNER' },
+        include: { pharmacy: { select: { id: true, isPrimary: true } } },
+    });
+
+    for (const link of ownedLinks) {
+        if (!link.pharmacy || (isBlocked && link.pharmacy.isPrimary)) continue;
+        const pharmacyId = link.pharmacy.id;
+        await prisma.pharmacy.update({
+            where: { id: pharmacyId },
+            data: { status: isBlocked ? 'SUSPENDED' : 'ACTIVE' },
+        }).catch(() => {});
+
+        const [staffRows, recRows] = await Promise.all([
+            prisma.pharmacyStaff.findMany({ where: { pharmacyId }, select: { userId: true } }),
+            prisma.receptionistDoctor.findMany({
+                where: { pharmacyDoctor: { pharmacyId } },
+                select: { receptionistUserId: true },
+            }),
+        ]);
+        const ids = Array.from(
+            new Set([
+                ...staffRows.map((s) => s.userId),
+                ...recRows.map((r) => r.receptionistUserId),
+            ].filter(Boolean))
+        );
+        if (ids.length > 0) {
+            await prisma.user.updateMany({
+                where: { id: { in: ids }, role: { name: { not: 'SUPER_ADMIN' } } },
+                data: { status: isBlocked ? 'SUSPENDED' : 'ACTIVE' },
+            }).catch(() => {});
+            if (isBlocked) {
+                await prisma.session.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
+            }
+        }
+    }
+};
+
 export const modifyUserAccess = async (userId: string, roleName: RoleName, status?: UserStatus) => {
     try {
-        return await adminRepo.updateUserRoleAndStatus(userId, roleName, status);
+        const updated = await adminRepo.updateUserRoleAndStatus(userId, roleName, status);
+        await syncFacilitySuspensionForUser(userId, status);
+        return updated;
     } catch (error) {
         throw new ApiError(400, "Failed to update user access. Check if role exists.");
     }
@@ -36,7 +83,9 @@ export const updateUserProfile = async (
         if (conflict) throw new ApiError(409, "Email address is already registered to another account");
     }
 
-    return await adminRepo.updateUserDetails(userId, { ...body, phone, email });
+    const updated = await adminRepo.updateUserDetails(userId, { ...body, phone, email });
+    await syncFacilitySuspensionForUser(userId, body.status);
+    return updated;
 };
 
 export const updateSetting = async (key: string, value: any, adminId: string) => {
