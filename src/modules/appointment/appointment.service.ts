@@ -565,6 +565,7 @@ export const fastWalkInBook = async (
         fullName: string;
         email?: string;
         date?: string;
+        slotId?: string;
         reason?: string;
     },
     actor: Actor
@@ -578,6 +579,25 @@ export const fastWalkInBook = async (
     const dateStr = String(body.date || todayIstIso()).slice(0, 10);
     // Validate against real schedule BEFORE creating any patient record
     await assertValidConsultationDate(body.pharmacyDoctorId, dateStr);
+
+    // If caller selected a specific slotId and it is open with remaining capacity, attach it so bookedCount increments;
+    // otherwise fall back to QueueDay token issuance for active-session walk-ins (avoids 1-person lockout).
+    let resolvedSlotId: string | undefined;
+    if (body.slotId) {
+        const pickedSlot = await prisma.appointmentSlot.findUnique({
+            where: { id: String(body.slotId) },
+            select: { id: true, pharmacyDoctorId: true, status: true, capacity: true, bookedCount: true },
+        });
+        if (
+            pickedSlot &&
+            pickedSlot.pharmacyDoctorId === body.pharmacyDoctorId &&
+            pickedSlot.status === "OPEN" &&
+            pickedSlot.bookedCount < pickedSlot.capacity
+        ) {
+            resolvedSlotId = pickedSlot.id;
+        }
+    }
+
     // 1. Find existing patient or create fast
     let patient = await prisma.user.findFirst({ where: { phone: { endsWith: phone } } });
     if (!patient) {
@@ -597,11 +617,12 @@ export const fastWalkInBook = async (
         });
     }
 
-    // 2. Book by consultation date only (validated against the doctor's real schedule)
+    // 2. Book against open slot if available, else via doctor's active QueueDay serial
     return await bookAppointment(
         {
             pharmacyDoctorId: body.pharmacyDoctorId,
             date: dateStr,
+            ...(resolvedSlotId ? { slotId: resolvedSlotId } : {}),
             reason: body.reason || "Walk-in Consultation",
         },
         { id: patient.id, role: "PATIENT" as any }

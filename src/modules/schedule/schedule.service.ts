@@ -239,6 +239,42 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                 }
             }
         }
+    } else if (slots.length > 0 && query.date) {
+        // Sync existing future/today OPEN slots if active schedule capacity was increased beyond stored capacity
+        const targetDate = toUtcDate(query.date);
+        const dayOfWeek = targetDate.getUTCDay();
+        const pd = await repo.findPharmacyDoctorWithContext(pharmacyDoctorId);
+        if (pd) {
+            const { schedules } = await repo.getGenerationInputs(
+                pharmacyDoctorId,
+                pd.pharmacyId,
+                targetDate,
+                targetDate
+            );
+            const key = dateKey(targetDate);
+            const wom = getWeekOfMonth(targetDate);
+            const matching = schedules.filter((s) => matchesScheduleOnDate(s, targetDate, key, dayOfWeek, wom));
+            if (matching.length > 0) {
+                const { prisma } = await import('../../config/prisma');
+                const updates: Promise<any>[] = [];
+                for (const sl of slots as any[]) {
+                    const rule = matching.find(
+                        (s) => sl.startMinute >= s.startMinute && sl.endMinute <= s.endMinute
+                    );
+                    const targetCap = Number(rule?.slotCapacity || 0);
+                    if (rule && sl.status === 'OPEN' && targetCap > Number(sl.capacity || 0)) {
+                        sl.capacity = targetCap;
+                        updates.push(
+                            prisma.appointmentSlot.update({
+                                where: { id: sl.id },
+                                data: { capacity: targetCap },
+                            })
+                        );
+                    }
+                }
+                if (updates.length > 0) await Promise.all(updates);
+            }
+        }
     }
 
     const formatMinute = (min: number) => {

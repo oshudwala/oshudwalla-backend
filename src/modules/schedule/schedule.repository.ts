@@ -162,6 +162,17 @@ export const deactivateScheduleWithAudit = (schedule: any, actor: Actor) =>
                 where: { id: schedule.id },
                 data: { isActive: false },
             });
+            const todayIso = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+            const todayUtc = new Date(`${todayIso}T00:00:00.000Z`);
+            await tx.appointmentSlot.deleteMany({
+                where: {
+                    pharmacyDoctorId: schedule.pharmacyDoctorId,
+                    slotDate: { gte: todayUtc },
+                    startMinute: { gte: schedule.startMinute },
+                    endMinute: { lte: schedule.endMinute },
+                    bookedCount: 0,
+                },
+            });
             await tx.auditLog.create({
                 data: {
                     actorId: actor.id,
