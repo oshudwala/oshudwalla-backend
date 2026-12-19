@@ -408,6 +408,7 @@ export const fetchMyAppointments = async (patientId: string) => {
             },
         }),
         prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } }).catch(() => null),
+        loadPatientVisitMetadata(),
     ]);
 
     const doctorImages = (doctorImagesSetting?.value && typeof doctorImagesSetting.value === 'object'

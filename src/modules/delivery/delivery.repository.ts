@@ -623,7 +623,7 @@ export const scanPickupQrTx = (qrToken: string, riderId: string, actor: Actor) =
                 const designatedRiderId = qr.batch.riderId;
                 const isAuthorized =
                     actor.role === 'SUPER_ADMIN' ||
-                    actor.role === 'PHARMACY' ||
+                    (actor.role === 'PHARMACY' || actor.role === 'RECEPTIONIST') ||
                     !designatedRiderId ||
                     designatedRiderId === riderId ||
                     (actualUserId && designatedRiderId === actualUserId) ||
@@ -684,7 +684,7 @@ export const scanPickupQrTx = (qrToken: string, riderId: string, actor: Actor) =
                 if (cached.expiresAt < new Date()) throw new ApiError(400, 'Pickup QR has expired');
                 const isAuthorized =
                     actor.role === 'SUPER_ADMIN' ||
-                    actor.role === 'PHARMACY' ||
+                    (actor.role === 'PHARMACY' || actor.role === 'RECEPTIONIST') ||
                     !cached.riderId ||
                     cached.riderId === riderId ||
                     cached.riderId === actualUserId ||
@@ -732,7 +732,7 @@ export const scanPickupQrTx = (qrToken: string, riderId: string, actor: Actor) =
                 const designatedRiderId = orderMatch.delivery?.riderId || orderMatch.delivery?.batch?.riderId;
                 const isAuthorized =
                     actor.role === 'SUPER_ADMIN' ||
-                    actor.role === 'PHARMACY' ||
+                    (actor.role === 'PHARMACY' || actor.role === 'RECEPTIONIST') ||
                     !designatedRiderId ||
                     designatedRiderId === riderId ||
                     (actualUserId && designatedRiderId === actualUserId) ||
