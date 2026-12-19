@@ -83,6 +83,139 @@ const assertValidConsultationDate = async (pharmacyDoctorId: string, dateIso: st
     }
 };
 
+const normalizeGenderEnum = (val: any): 'MALE' | 'FEMALE' | 'OTHER' | null => {
+    if (!val) return null;
+    const upper = String(val).trim().toUpperCase();
+    if (upper === 'MALE' || upper === 'M') return 'MALE';
+    if (upper === 'FEMALE' || upper === 'F') return 'FEMALE';
+    if (upper === 'OTHER' || upper === 'O') return 'OTHER';
+    return null;
+};
+
+const formatGenderDisplay = (val: any): string | null => {
+    const norm = normalizeGenderEnum(val);
+    if (!norm) return null;
+    return norm.charAt(0) + norm.slice(1).toLowerCase();
+};
+
+const computeAgeFromDob = (dob?: Date | string | null): number | null => {
+    if (!dob) return null;
+    const d = new Date(dob);
+    if (Number.isNaN(d.getTime())) return null;
+    const now = new Date();
+    let age = now.getUTCFullYear() - d.getUTCFullYear();
+    const mDiff = now.getUTCMonth() - d.getUTCMonth();
+    if (mDiff < 0 || (mDiff === 0 && now.getUTCDate() < d.getUTCDate())) age -= 1;
+    return age >= 0 && age <= 120 ? age : null;
+};
+
+const loadPatientVisitMetadata = async () => {
+    try {
+        const rows = await prisma.platformSetting.findMany({
+            where: { key: { in: ['user_patient_details', 'appointment_visit_details'] } },
+        });
+        const userDetailsMap = (rows.find((r) => r.key === 'user_patient_details')?.value || {}) as Record<string, any>;
+        const apptDetailsMap = (rows.find((r) => r.key === 'appointment_visit_details')?.value || {}) as Record<string, any>;
+        return { userDetailsMap, apptDetailsMap };
+    } catch {
+        return { userDetailsMap: {}, apptDetailsMap: {} };
+    }
+};
+
+const persistUserAndAppointmentPatientDetails = async (params: {
+    userId: string;
+    appointmentId: string;
+    patientName?: string | null;
+    patientPhone?: string | null;
+    age?: number | string | null;
+    gender?: string | null;
+    reason?: string | null;
+    visitNotes?: string | null;
+}) => {
+    const rawAge = params.age;
+    const parsedAge =
+        rawAge !== undefined && rawAge !== null && String(rawAge).trim() !== ''
+            ? Math.max(0, Math.min(120, Math.round(Number(rawAge))))
+            : null;
+    const cleanAge = parsedAge !== null && Number.isFinite(parsedAge) ? parsedAge : null;
+    const genderEnum = normalizeGenderEnum(params.gender);
+    const genderDisplay = formatGenderDisplay(params.gender);
+    const cleanVisitNotes = params.visitNotes ? String(params.visitNotes).trim() : null;
+    const cleanReason = params.reason ? String(params.reason).trim() : null;
+    const cleanName = params.patientName ? String(params.patientName).trim() : null;
+    const cleanPhone = params.patientPhone ? String(params.patientPhone).trim() : null;
+
+    try {
+        // 1. Persist onto User & PatientProfile in DB under the user's ID
+        const existingProfile = await prisma.patientProfile.findUnique({ where: { userId: params.userId } });
+        const profileUpdate: any = {};
+        if (genderEnum) profileUpdate.gender = genderEnum;
+        if (cleanVisitNotes) profileUpdate.medicalNotes = cleanVisitNotes;
+        if (cleanAge !== null && !existingProfile?.dateOfBirth) {
+            profileUpdate.dateOfBirth = new Date(Date.UTC(new Date().getUTCFullYear() - cleanAge, 0, 1));
+        }
+        if (Object.keys(profileUpdate).length > 0) {
+            await prisma.patientProfile.upsert({
+                where: { userId: params.userId },
+                update: profileUpdate,
+                create: { userId: params.userId, ...profileUpdate },
+            });
+        }
+        if (cleanName) {
+            const existingUser = await prisma.user.findUnique({ where: { id: params.userId }, select: { fullName: true } });
+            if (existingUser && !existingUser.fullName?.trim()) {
+                await prisma.user.update({ where: { id: params.userId }, data: { fullName: cleanName } });
+            }
+        }
+
+        // 2. Persist user-level & appointment-level structured patient visit records
+        const { userDetailsMap, apptDetailsMap } = await loadPatientVisitMetadata();
+        const prevUser = userDetailsMap[params.userId] || {};
+        const nextUser = {
+            ...prevUser,
+            ...(cleanName ? { patientName: cleanName } : {}),
+            ...(cleanPhone ? { patientPhone: cleanPhone } : {}),
+            ...(cleanAge !== null ? { age: cleanAge } : {}),
+            ...(genderDisplay ? { gender: genderDisplay } : {}),
+            ...(cleanReason ? { reason: cleanReason } : {}),
+            ...(cleanVisitNotes !== null ? { visitNotes: cleanVisitNotes } : {}),
+            updatedAt: new Date().toISOString(),
+        };
+        const nextAppt = {
+            userId: params.userId,
+            ...(cleanName ? { patientName: cleanName } : {}),
+            ...(cleanPhone ? { patientPhone: cleanPhone } : {}),
+            ...(cleanAge !== null ? { patientAge: cleanAge } : prevUser.age != null ? { patientAge: prevUser.age } : {}),
+            ...(genderDisplay ? { patientGender: genderDisplay } : prevUser.gender ? { patientGender: prevUser.gender } : {}),
+            ...(cleanReason ? { reason: cleanReason } : {}),
+            ...(cleanVisitNotes !== null ? { visitNotes: cleanVisitNotes } : {}),
+            bookedAt: new Date().toISOString(),
+        };
+
+        await Promise.all([
+            prisma.platformSetting.upsert({
+                where: { key: 'user_patient_details' },
+                update: { value: { ...userDetailsMap, [params.userId]: nextUser } },
+                create: { key: 'user_patient_details', value: { [params.userId]: nextUser } },
+            }),
+            prisma.platformSetting.upsert({
+                where: { key: 'appointment_visit_details' },
+                update: { value: { ...apptDetailsMap, [params.appointmentId]: nextAppt } },
+                create: { key: 'appointment_visit_details', value: { [params.appointmentId]: nextAppt } },
+            }),
+        ]);
+    } catch (err) {
+        console.warn('[Persist Patient Details Warning]:', (err as any)?.message || err);
+    }
+
+    return {
+        patientAge: cleanAge,
+        patientGender: genderDisplay,
+        visitNotes: cleanVisitNotes,
+        notes: cleanVisitNotes,
+    };
+};
+
 export const bookAppointment = async (body: any, actor: Actor) => {
     // Strict Option B: Block booking if clinic has marked this doctor as OFFLINE (Unavailable)
     {
@@ -124,6 +257,17 @@ export const bookAppointment = async (body: any, actor: Actor) => {
         }
     }
     const created: any = await repo.bookAppointmentTx(actor.id, body, actor);
+
+    const savedDetails = await persistUserAndAppointmentPatientDetails({
+        userId: actor.id,
+        appointmentId: created.id,
+        patientName: body.patientName,
+        patientPhone: body.patientPhone,
+        age: body.patientAge ?? body.age,
+        gender: body.patientGender ?? body.gender,
+        reason: body.reason,
+        visitNotes: body.visitNotes ?? body.notes,
+    });
 
     // Notify patient with their assigned queue token
     await safeNotify(actor.id, {
@@ -203,17 +347,30 @@ export const bookAppointment = async (body: any, actor: Actor) => {
     }
 
     emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
-    return created;
+    return {
+        ...created,
+        ...savedDetails,
+        ...(body.patientName ? { patientName: String(body.patientName).trim() } : {}),
+        ...(body.patientPhone ? { patientPhone: String(body.patientPhone).trim() } : {}),
+    };
 };
 
 export const fetchMyAppointments = async (patientId: string) => {
     const { prisma } = await import("../../config/prisma");
-    const [rows, doctorImagesSetting] = await Promise.all([
+    const [rows, doctorImagesSetting, visitMeta] = await Promise.all([
         prisma.appointment.findMany({
             where: { patientId },
             orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
             include: {
-                patient: { select: { id: true, fullName: true, phone: true, email: true } },
+                patient: {
+                    select: {
+                        id: true,
+                        fullName: true,
+                        phone: true,
+                        email: true,
+                        patientProfile: { select: { dateOfBirth: true, gender: true, medicalNotes: true } },
+                    },
+                },
                 slot: { select: { id: true, startMinute: true, endMinute: true } },
                 pharmacyDoctor: {
                     include: {
@@ -308,6 +465,16 @@ export const fetchMyAppointments = async (patientId: string) => {
             .join(', ');
         const feePaise = a.pharmacyDoctor?.consultationFeePaise ?? 0;
 
+        const apptMeta = visitMeta?.apptDetailsMap?.[a.id] || {};
+        const userMeta = visitMeta?.userDetailsMap?.[a.patientId] || {};
+        const prof = a.patient?.patientProfile || {};
+        const resolvedAge =
+            apptMeta.patientAge ?? userMeta.age ?? computeAgeFromDob(prof.dateOfBirth) ?? null;
+        const resolvedGender =
+            apptMeta.patientGender ?? formatGenderDisplay(userMeta.gender ?? prof.gender) ?? null;
+        const resolvedVisitNotes =
+            apptMeta.visitNotes ?? userMeta.visitNotes ?? prof.medicalNotes ?? null;
+
         return {
             ...a,
             date: dateIso,
@@ -326,8 +493,12 @@ export const fetchMyAppointments = async (patientId: string) => {
             clinicPhone: pharm?.phone || '',
             consultationFeePaise: feePaise,
             fee: feePaise > 0 ? Math.round(feePaise / 100) : 0,
-            patientName: a.patientName || a.patient?.fullName || 'Patient',
-            patientPhone: a.patientPhone || a.patient?.phone || '',
+            patientName: a.patientName || apptMeta.patientName || a.patient?.fullName || 'Patient',
+            patientPhone: a.patientPhone || apptMeta.patientPhone || a.patient?.phone || '',
+            patientAge: resolvedAge,
+            patientGender: resolvedGender,
+            visitNotes: resolvedVisitNotes,
+            notes: resolvedVisitNotes,
             currentServingToken: qInfo?.currentTokenNumber ? `#${qInfo.currentTokenNumber}` : null,
             queueStatus: qInfo?.status || null,
             pharmacyDoctor: a.pharmacyDoctor
@@ -342,7 +513,30 @@ export const fetchMyAppointments = async (patientId: string) => {
 
 export const fetchPharmacyDoctorAppointments = async (pharmacyDoctorId: string, date: string | undefined, actor: Actor) => {
     await assertCanManageClinicQueue(pharmacyDoctorId, actor);
-    return await repo.listPharmacyDoctorAppointments(pharmacyDoctorId, date ? toUtcDate(date) : undefined);
+    const [rows, visitMeta] = await Promise.all([
+        repo.listPharmacyDoctorAppointments(pharmacyDoctorId, date ? toUtcDate(date) : undefined),
+        loadPatientVisitMetadata(),
+    ]);
+    return (rows || []).map((a: any) => {
+        const apptMeta = visitMeta.apptDetailsMap?.[a.id] || {};
+        const userMeta = visitMeta.userDetailsMap?.[a.patientId] || {};
+        const prof = a.patient?.patientProfile || {};
+        const resolvedAge =
+            apptMeta.patientAge ?? userMeta.age ?? computeAgeFromDob(prof.dateOfBirth) ?? null;
+        const resolvedGender =
+            apptMeta.patientGender ?? formatGenderDisplay(userMeta.gender ?? prof.gender) ?? null;
+        const resolvedVisitNotes =
+            apptMeta.visitNotes ?? userMeta.visitNotes ?? prof.medicalNotes ?? null;
+        return {
+            ...a,
+            patientName: apptMeta.patientName || a.patient?.fullName || 'Patient',
+            patientPhone: apptMeta.patientPhone || a.patient?.phone || '',
+            patientAge: resolvedAge,
+            patientGender: resolvedGender,
+            visitNotes: resolvedVisitNotes,
+            notes: resolvedVisitNotes,
+        };
+    });
 };
 
 export const cancelAppointment = async (appointmentId: string, cancelReason: string | null | undefined, actor: Actor) => {
@@ -558,11 +752,33 @@ export const lookupWalkInPatient = async (phoneRaw: string) => {
     const phone = String(phoneRaw || "").replace(/\D/g, "").slice(-10);
     if (phone.length < 10) return { found: false, patient: null };
     const { prisma } = await import("../../config/prisma");
-    const user = await prisma.user.findFirst({
-        where: { phone: { endsWith: phone } },
-        select: { id: true, fullName: true, phone: true, email: true },
-    });
-    return { found: Boolean(user), patient: user || null };
+    const [user, visitMeta] = await Promise.all([
+        prisma.user.findFirst({
+            where: { phone: { endsWith: phone } },
+            select: {
+                id: true,
+                fullName: true,
+                phone: true,
+                email: true,
+                patientProfile: { select: { dateOfBirth: true, gender: true, medicalNotes: true } },
+            },
+        }),
+        loadPatientVisitMetadata(),
+    ]);
+    if (!user) return { found: false, patient: null };
+    const userMeta = visitMeta.userDetailsMap?.[user.id] || {};
+    const age = userMeta.age ?? computeAgeFromDob(user.patientProfile?.dateOfBirth) ?? null;
+    const gender = formatGenderDisplay(userMeta.gender ?? user.patientProfile?.gender);
+    const visitNotes = userMeta.visitNotes ?? user.patientProfile?.medicalNotes ?? null;
+    return {
+        found: true,
+        patient: {
+            ...user,
+            ...(age !== null ? { age } : {}),
+            ...(gender ? { gender } : {}),
+            ...(visitNotes ? { visitNotes, medicalNotes: visitNotes } : {}),
+        },
+    };
 };
 
 export const fastWalkInBook = async (
@@ -574,6 +790,12 @@ export const fastWalkInBook = async (
         date?: string;
         slotId?: string;
         reason?: string;
+        patientAge?: number | string | null;
+        age?: number | string | null;
+        patientGender?: string | null;
+        gender?: string | null;
+        visitNotes?: string | null;
+        notes?: string | null;
     },
     actor: Actor
 ) => {
@@ -632,6 +854,11 @@ export const fastWalkInBook = async (
             date: dateStr,
             ...(resolvedSlotId ? { slotId: resolvedSlotId } : {}),
             reason: body.reason || "Walk-in Consultation",
+            patientName: body.fullName.trim(),
+            patientPhone: phone,
+            patientAge: body.patientAge ?? body.age,
+            patientGender: body.patientGender ?? body.gender,
+            visitNotes: body.visitNotes ?? body.notes,
         },
         { id: patient.id, role: "PATIENT" as any }
     );
@@ -766,7 +993,7 @@ export const listAllAppointments = async (query: any, actor: Actor) => {
         return { items: [], pagination: { page, limit, total: 0, totalPages: 0 } };
     }
 
-    const [total, rows] = await Promise.all([
+    const [total, rows, visitMeta] = await Promise.all([
         prisma.appointment.count({ where }),
         prisma.appointment.findMany({
             where,
@@ -774,7 +1001,15 @@ export const listAllAppointments = async (query: any, actor: Actor) => {
             take: limit,
             orderBy: [{ appointmentDate: "desc" }, { tokenNumber: "asc" }],
             include: {
-                patient: { select: { id: true, fullName: true, phone: true, email: true } },
+                patient: {
+                    select: {
+                        id: true,
+                        fullName: true,
+                        phone: true,
+                        email: true,
+                        patientProfile: { select: { dateOfBirth: true, gender: true, medicalNotes: true } },
+                    },
+                },
                 slot: { select: { id: true, startMinute: true, endMinute: true } },
                 pharmacyDoctor: {
                     select: {
@@ -790,25 +1025,41 @@ export const listAllAppointments = async (query: any, actor: Actor) => {
                 },
             },
         }),
+        loadPatientVisitMetadata(),
     ]);
 
-    const items = rows.map((a: any) => ({
-        id: a.id,
-        tokenNumber: a.tokenNumber,
-        status: a.status,
-        reason: a.reason,
-        appointmentDate: a.appointmentDate ? a.appointmentDate.toISOString().slice(0, 10) : "",
-        appointmentTime: resolveAppointmentTimeLabel(a),
-        patientId: a.patientId,
-        patientName: a.patient?.fullName || "Patient",
-        patientPhone: a.patient?.phone || "",
-        doctorId: a.pharmacyDoctor?.doctor?.id || "",
-        doctorName: a.pharmacyDoctor?.doctor?.fullName || "Doctor",
-        pharmacyDoctorId: a.pharmacyDoctorId,
-        clinicId: a.pharmacyDoctor?.pharmacy?.id || "",
-        clinicName: a.pharmacyDoctor?.pharmacy?.name || "Clinic",
-        createdAt: a.createdAt,
-    }));
+    const items = rows.map((a: any) => {
+        const apptMeta = visitMeta.apptDetailsMap?.[a.id] || {};
+        const userMeta = visitMeta.userDetailsMap?.[a.patientId] || {};
+        const prof = a.patient?.patientProfile || {};
+        const resolvedAge =
+            apptMeta.patientAge ?? userMeta.age ?? computeAgeFromDob(prof.dateOfBirth) ?? null;
+        const resolvedGender =
+            apptMeta.patientGender ?? formatGenderDisplay(userMeta.gender ?? prof.gender) ?? null;
+        const resolvedVisitNotes =
+            apptMeta.visitNotes ?? userMeta.visitNotes ?? prof.medicalNotes ?? null;
+        return {
+            id: a.id,
+            tokenNumber: a.tokenNumber,
+            status: a.status,
+            reason: a.reason,
+            visitNotes: resolvedVisitNotes,
+            notes: resolvedVisitNotes,
+            appointmentDate: a.appointmentDate ? a.appointmentDate.toISOString().slice(0, 10) : "",
+            appointmentTime: resolveAppointmentTimeLabel(a),
+            patientId: a.patientId,
+            patientName: apptMeta.patientName || a.patient?.fullName || "Patient",
+            patientPhone: apptMeta.patientPhone || a.patient?.phone || "",
+            patientAge: resolvedAge,
+            patientGender: resolvedGender,
+            doctorId: a.pharmacyDoctor?.doctor?.id || "",
+            doctorName: a.pharmacyDoctor?.doctor?.fullName || "Doctor",
+            pharmacyDoctorId: a.pharmacyDoctorId,
+            clinicId: a.pharmacyDoctor?.pharmacy?.id || "",
+            clinicName: a.pharmacyDoctor?.pharmacy?.name || "Clinic",
+            createdAt: a.createdAt,
+        };
+    });
 
     return {
         items,

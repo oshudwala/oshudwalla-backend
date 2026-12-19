@@ -306,7 +306,15 @@ export const listPharmacyDoctorAppointments = (pharmacyDoctorId: string, appoint
         },
         orderBy: [{ appointmentDate: 'asc' }, { tokenNumber: 'asc' }],
         include: {
-            patient: { select: { id: true, fullName: true, phone: true } },
+            patient: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    phone: true,
+                    email: true,
+                    patientProfile: { select: { dateOfBirth: true, gender: true, medicalNotes: true } },
+                },
+            },
             slot: { select: { id: true, startMinute: true, endMinute: true } },
         },
     });
