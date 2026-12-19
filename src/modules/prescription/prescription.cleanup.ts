@@ -38,7 +38,10 @@ export const purgeExpiredPrescriptions = async (force = false): Promise<void> =>
                     OR: [
                         {
                             status: 'REJECTED',
-                            updatedAt: { lt: rejectedCutoff },
+                            OR: [
+                                { expiresAt: { lte: new Date() } },
+                                { expiresAt: null, updatedAt: { lt: rejectedCutoff } },
+                            ],
                         },
                         {
                             status: 'VERIFIED',
@@ -71,6 +74,7 @@ export const purgeExpiredPrescriptions = async (force = false): Promise<void> =>
                 );
             }
 
+            console.log(`[PrescriptionRetention] Auto-deleted ${expiredIds.length} expired prescription(s) and ${storageKeys.length} file(s)`);
             await prisma.$transaction(async (tx) => {
                 await tx.order.updateMany({
                     where: { prescriptionId: { in: expiredIds } },
@@ -102,7 +106,7 @@ export const startPrescriptionRetentionScheduler = () => {
 
     const timer = setInterval(() => {
         void purgeExpiredPrescriptions(true);
-    }, 60 * 60 * 1000); // Hourly retention sweep
+    }, 15 * 60 * 1000); // 15-minute retention sweep
 
     if (typeof timer.unref === 'function') {
         timer.unref();

@@ -204,6 +204,7 @@ export const reviewPrescriptionTx = (
                     rejectionReason: status === 'REJECTED' ? rejectionReason : null,
                     verifiedById: actor.id,
                     verifiedAt: status === 'VERIFIED' ? new Date() : null,
+                    expiresAt: status === 'REJECTED' ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,
                 },
                 include: { files: true },
             });

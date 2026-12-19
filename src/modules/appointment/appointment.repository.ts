@@ -373,7 +373,7 @@ export const updateAppointmentStatusTx = (
             const now = new Date();
             const data: any = { status };
             if (status === 'CHECKED_IN') data.checkedInAt = now;
-            if (status === 'IN_CONSULTATION') data.startedAt = now;
+            if (status === 'IN_CONSULTATION') { data.startedAt = now; data.completedAt = null; }
             if (status === 'COMPLETED') data.completedAt = now;
             if (doctorNotes !== undefined) data.doctorNotes = doctorNotes;
 

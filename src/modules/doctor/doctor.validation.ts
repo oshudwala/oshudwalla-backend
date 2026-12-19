@@ -45,9 +45,6 @@ export const addDoctorSchema = z.object({
         ),
         imageUrl: optionalNullableString(1000),
         bio: optionalNullableString(1000),
-    }).refine((data) => data.phone || data.email, {
-        message: "Either a valid phone number or an email must be provided",
-        path: ["phone"],
     }).refine(
         (data) => Boolean(
             (data.specializationIds && data.specializationIds.length > 0) ||
@@ -75,9 +72,6 @@ export const createGlobalDoctorSchema = z.object({
         specializationIds: z.array(z.string().uuid("Invalid specializationId")).min(1, "At least one specialization is required").max(10),
         isVerified: z.boolean().optional(),
         isFeatured: z.boolean().optional(),
-    }).refine((d) => Boolean(d.phone || d.email), {
-        message: "Either phone or email must be provided",
-        path: ["phone"],
     }),
 });
 

@@ -87,7 +87,7 @@ export const onboardDoctorToPharmacy = async (pharmacyId: string, doctorData: an
                 });
             }
         } else {
-            doctor = await tx.doctor.findFirst({ where: { OR: searchConditions } });
+            doctor = searchConditions.length > 0 ? await tx.doctor.findFirst({ where: { OR: searchConditions } }) : null;
             if (!doctor) {
                 doctor = await tx.doctor.create({
                     data: {
@@ -203,6 +203,11 @@ export const findPharmacyById = (id: string) =>
 export const findActiveOwnerLink = (userId: string, pharmacyId: string) =>
     prisma.pharmacyStaff.findFirst({
         where: { userId, pharmacyId, staffRole: 'OWNER', isActive: true },
+    });
+
+export const findActiveStaffLink = (userId: string, pharmacyId: string) =>
+    prisma.pharmacyStaff.findFirst({
+        where: { userId, pharmacyId, isActive: true },
     });
 
 export const findStaffAccessToDoctor = (userId: string, doctorId: string) =>

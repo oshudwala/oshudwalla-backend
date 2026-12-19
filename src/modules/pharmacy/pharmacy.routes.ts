@@ -57,7 +57,12 @@ router.use((req: any, res: any, next: any) => {
     const isPublicListOrDetail =
         req.path === '/' ||
         /^\/[0-9a-fA-F-]{8,}$/.test(req.path);
-    if (!isPublicListOrDetail) return next();
+    const bypassCache = Boolean(
+        req.query?._t ||
+        req.query?.nocache ||
+        String(req.headers['cache-control'] || '').toLowerCase().includes('no-cache')
+    );
+    if (!isPublicListOrDetail || bypassCache) return next();
 
     const key = req.originalUrl;
     const hit = pharmacyPublicCache.get(key);

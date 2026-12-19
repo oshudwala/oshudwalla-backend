@@ -84,6 +84,33 @@ const assertValidConsultationDate = async (pharmacyDoctorId: string, dateIso: st
 };
 
 export const bookAppointment = async (body: any, actor: Actor) => {
+    // Strict Option B: Block booking if clinic has marked this doctor as OFFLINE (Unavailable)
+    {
+        let checkPdId = body.pharmacyDoctorId || null;
+        if (!checkPdId && body.slotId) {
+            const slotRow = await prisma.appointmentSlot.findUnique({
+                where: { id: body.slotId },
+                select: { pharmacyDoctorId: true },
+            });
+            checkPdId = slotRow?.pharmacyDoctorId || null;
+        }
+        if (checkPdId) {
+            const pdRow = await prisma.pharmacyDoctor.findUnique({
+                where: { id: checkPdId },
+                select: { id: true, doctorId: true, doctor: { select: { userId: true } } },
+            });
+            const dutySetting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
+            const dutyMap = (dutySetting?.value && typeof dutySetting.value === 'object' ? dutySetting.value : {}) as Record<string, any>;
+            const status =
+                dutyMap[checkPdId]?.status ||
+                (pdRow?.doctorId ? dutyMap[pdRow.doctorId]?.status : null) ||
+                (pdRow?.doctor?.userId ? dutyMap[pdRow.doctor.userId]?.status : null) ||
+                'AVAILABLE';
+            if (status === 'OFFLINE') {
+                throw new ApiError(400, 'This doctor is currently unavailable. Booking will reopen once the clinic marks the doctor as Available.');
+            }
+        }
+    }
     if (!body.slotId) {
         const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
         if (!body.pharmacyDoctorId || !dateIso) throw new ApiError(400, 'pharmacyDoctorId and date are required');
@@ -363,16 +390,15 @@ export const updateAppointmentStatus = async (
 
     await assertCanManageClinicQueue(appointment.pharmacyDoctorId, actor);
 
-    // Enforce strict terminal state lock: COMPLETED, CANCELLED, and NO_SHOW can never be modified or cancelled
-    if (
-        appointment.status === 'COMPLETED' ||
-        appointment.status === 'CANCELLED' ||
-        appointment.status === 'NO_SHOW'
-    ) {
-        throw new ApiError(
-            400,
-            `Appointment is already ${appointment.status} and cannot be modified or cancelled`
-        );
+    // Keep CANCELLED strictly locked, but allow clinic to recall skipped (NO_SHOW) or completed tokens
+    if (appointment.status === 'CANCELLED') {
+        throw new ApiError(400, 'Appointment is already CANCELLED and cannot be modified');
+    }
+    if (appointment.status === 'NO_SHOW' && !['IN_CONSULTATION', 'CHECKED_IN', 'BOOKED'].includes(status)) {
+        throw new ApiError(400, 'Skipped appointment can only be recalled back to active consultation or waiting queue');
+    }
+    if (appointment.status === 'COMPLETED' && status !== 'IN_CONSULTATION') {
+        throw new ApiError(400, 'Completed appointment can only be recalled to IN_CONSULTATION');
     }
 
     // Prevent duplicate status transitions
