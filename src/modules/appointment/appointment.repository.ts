@@ -72,19 +72,7 @@ export const bookAppointmentTx = (
                     update: { lastTokenIssued: { increment: 1 } },
                 });
 
-                const dup = await tx.appointment.findFirst({
-                    where: {
-                        patientId,
-                        pharmacyDoctorId: pdc.id,
-                        appointmentDate: targetDate,
-                        status: { in: ['BOOKED', 'CHECKED_IN', 'IN_CONSULTATION'] },
-                    },
-                    select: { tokenNumber: true },
-                });
-                if (dup) {
-                    // throwing rolls back the token increment
-                    throw new ApiError(409, `Active appointment already exists for this doctor on this date (Token #${dup.tokenNumber})`);
-                }
+                // Multiple bookings allowed from the same patient/number
 
                 const apptNo = `APT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
                 const appt = await tx.appointment.create({
