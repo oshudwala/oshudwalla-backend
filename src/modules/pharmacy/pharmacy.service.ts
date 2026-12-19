@@ -215,15 +215,45 @@ export const adminUpdatePharmacy = async (id: string, body: any, actor: Actor) =
     try {
         const updated = await pharmacyRepo.updatePharmacyWithAudit(id, existing, data, actor, 'PHARMACY_ADMIN_UPDATED');
         if (body.status === 'SUSPENDED' || body.status === 'ACTIVE') {
-            const staffRows = await prisma.pharmacyStaff.findMany({
-                where: { pharmacyId: id },
-                select: { userId: true },
-            });
-            const staffUserIds = staffRows.map((s) => s.userId).filter(Boolean);
+            const [staffRows, receptionistDoctorRows] = await Promise.all([
+                prisma.pharmacyStaff.findMany({
+                    where: { pharmacyId: id },
+                    select: { userId: true },
+                }),
+                prisma.receptionistDoctor.findMany({
+                    where: { pharmacyDoctor: { pharmacyId: id } },
+                    select: { receptionistUserId: true },
+                }),
+            ]);
+
+            const userIdSet = new Set<string>();
+            for (const s of staffRows) if (s.userId) userIdSet.add(s.userId);
+            for (const r of receptionistDoctorRows) if (r.receptionistUserId) userIdSet.add(r.receptionistUserId);
+
+            // Also catch any owner/staff user linked by pharmacy email/phone if pharmacy_staff row is missing
+            const contactFilters: any[] = [];
+            if (existing.email) contactFilters.push({ email: existing.email.trim().toLowerCase() });
+            if (existing.phone) contactFilters.push({ phone: existing.phone.trim() });
+            if (contactFilters.length > 0) {
+                const contactUsers = await prisma.user.findMany({
+                    where: {
+                        role: { name: { in: ['PHARMACY', 'RECEPTIONIST'] } },
+                        OR: contactFilters,
+                    },
+                    select: { id: true },
+                });
+                for (const u of contactUsers) userIdSet.add(u.id);
+            }
+
+            const staffUserIds = Array.from(userIdSet);
             if (staffUserIds.length > 0) {
+                const nextUserStatus = body.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
                 await prisma.user.updateMany({
-                    where: { id: { in: staffUserIds } },
-                    data: { status: body.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE' },
+                    where: {
+                        id: { in: staffUserIds },
+                        role: { name: { not: 'SUPER_ADMIN' } },
+                    },
+                    data: { status: nextUserStatus },
                 });
                 if (body.status === 'SUSPENDED') {
                     await prisma.session.deleteMany({

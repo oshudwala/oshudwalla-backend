@@ -26,9 +26,10 @@ export const assertAccountActive = async (userId: string) => {
     if (user.role.name === 'RIDER' && user.riderProfile?.status === 'SUSPENDED') blocked = true;
 
     if (user.role.name === 'PHARMACY' || user.role.name === 'RECEPTIONIST') {
-        const links = user.pharmacyStaff.length > 0
-            ? user.pharmacyStaff.map((s) => ({ active: s.isActive, place: s.pharmacy }))
-            : user.receptionistDoctors.map((r) => ({ active: true, place: r.pharmacyDoctor.pharmacy }));
+        const links = [
+            ...user.pharmacyStaff.map((s) => ({ active: s.isActive, place: s.pharmacy })),
+            ...user.receptionistDoctors.map((r) => ({ active: true, place: r.pharmacyDoctor.pharmacy })),
+        ];
         const canWork = links.some(
             ({ active, place }) =>
                 active && !place.deletedAt && place.status !== 'SUSPENDED' && place.status !== 'CLOSED'
