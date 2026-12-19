@@ -1115,18 +1115,31 @@ export const createWalkInOrderTx = (body: any, actor: Actor) =>
                 }
             }
 
-            const cleanPhone = String(body.customerPhone || rxAddr?.phone || '').trim().replace(/[^0-9]/g, '');
+            const rawDigits = String(body.customerPhone || rxAddr?.phone || '').trim().replace(/[^0-9]/g, '');
+            const cleanPhone =
+                rawDigits.length === 12 && rawDigits.startsWith('91')
+                    ? rawDigits.slice(2)
+                    : rawDigits.length === 11 && rawDigits.startsWith('0')
+                        ? rawDigits.slice(1)
+                        : rawDigits;
+            const phoneVariants = cleanPhone
+                ? Array.from(new Set([cleanPhone, `+91${cleanPhone}`, `91${cleanPhone}`, `0${cleanPhone}`]))
+                : [];
+
             let patient = rxPatientId
                 ? await tx.user.findUnique({ where: { id: rxPatientId } })
                 : null;
-            if (!patient && cleanPhone) {
-                patient = await tx.user.findFirst({ where: { phone: cleanPhone } });
+            if (!patient && phoneVariants.length > 0) {
+                // Always link to existing patient without overwriting their profile
+                patient = await tx.user.findFirst({
+                    where: { phone: { in: phoneVariants }, deletedAt: null },
+                });
             }
             if (!patient) {
                 const patientRole = await tx.role.findFirst({ where: { name: 'PATIENT' } });
                 patient = await tx.user.create({
                     data: {
-                        fullName: body.customerName || rxAddr?.fullName || 'Patient',
+                        fullName: String(body.customerName || rxAddr?.fullName || 'Patient').trim(),
                         phone: cleanPhone || `9${Date.now().toString().slice(-9)}`,
                         roleId: patientRole?.id || '',
                         passwordHash: crypto.randomBytes(32).toString('hex'),

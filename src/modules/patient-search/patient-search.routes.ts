@@ -61,4 +61,80 @@ router.get(
     })
 );
 
+
+const normalizeIndianPhone = (raw: string): string => {
+    const digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+    if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+    return digits;
+};
+
+// Smart Patient Identification by Mobile Number: GET /patients/lookup?phone=9876543210
+router.get(
+    '/lookup',
+    authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST', 'DOCTOR'),
+    asyncHandler(async (req: AuthRequest, res: Response) => {
+        const rawPhone = String(req.query.phone || '').trim();
+        const normalized = normalizeIndianPhone(rawPhone);
+        if (normalized.length < 10) {
+            throw new ApiError(400, 'A valid 10-digit mobile number is required');
+        }
+
+        const phoneVariants = Array.from(
+            new Set([normalized, `+91${normalized}`, `91${normalized}`, `0${normalized}`])
+        );
+
+        const patient = await prisma.user.findFirst({
+            where: {
+                role: { name: 'PATIENT' },
+                deletedAt: null,
+                phone: { in: phoneVariants },
+            },
+            select: {
+                id: true,
+                fullName: true,
+                phone: true,
+                email: true,
+                status: true,
+                phoneVerifiedAt: true,
+                createdAt: true,
+                addresses: {
+                    where: { deletedAt: null },
+                    orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+                    take: 5,
+                    select: {
+                        id: true,
+                        label: true,
+                        fullName: true,
+                        phone: true,
+                        line1: true,
+                        line2: true,
+                        landmark: true,
+                        city: true,
+                        state: true,
+                        pincode: true,
+                        isDefault: true,
+                    },
+                },
+                _count: {
+                    select: {
+                        orders: true,
+                        prescriptions: true,
+                    },
+                },
+            },
+        });
+
+        if (!patient) {
+            return res.status(200).json(
+                new ApiResponse(200, { exists: false, phone: normalized, patient: null }, 'New patient')
+            );
+        }
+
+        return res.status(200).json(
+            new ApiResponse(200, { exists: true, phone: normalized, patient }, 'Existing patient identified')
+        );
+    })
+);
+
 export default router;

@@ -227,7 +227,13 @@ export const registerPatientWithOtp = async (data: any, userAgent?: string, ipAd
 // ---------------- Patient Login OTP (PATIENT role ONLY; others use email+password) ----------------
 
 export const sendPatientLoginOtp = async (phone: string) => {
-    const cleanPhone = String(phone).trim();
+    const rawDigits = String(phone).trim().replace(/[^0-9]/g, '');
+    const cleanPhone =
+        rawDigits.length === 12 && rawDigits.startsWith('91')
+            ? rawDigits.slice(2)
+            : rawDigits.length === 11 && rawDigits.startsWith('0')
+                ? rawDigits.slice(1)
+                : rawDigits || String(phone).trim();
 
     const rateKey = `otp:rate:login:${cleanPhone}`;
     const count = await redisConnection.incr(rateKey);
@@ -273,7 +279,13 @@ export const sendPatientLoginOtp = async (phone: string) => {
 };
 
 export const verifyPatientLoginOtp = async (phone: string, otp: string, userAgent?: string, ipAddress?: string) => {
-    const cleanPhone = String(phone).trim();
+    const rawDigits = String(phone).trim().replace(/[^0-9]/g, '');
+    const cleanPhone =
+        rawDigits.length === 12 && rawDigits.startsWith('91')
+            ? rawDigits.slice(2)
+            : rawDigits.length === 11 && rawDigits.startsWith('0')
+                ? rawDigits.slice(1)
+                : rawDigits || String(phone).trim();
     const otpKey = `otp:login:${cleanPhone}`;
     const raw = await redisConnection.get(otpKey);
 

@@ -3,9 +3,26 @@ import { prisma } from '../../config/prisma';
 
 
 export const findUserByPhoneOrEmail = async (phone: string, email?: string) => {
+    const raw = String(phone || '').trim();
+    const digits = raw.replace(/[^0-9]/g, '');
+    const normalized =
+        digits.length === 12 && digits.startsWith('91')
+            ? digits.slice(2)
+            : digits.length === 11 && digits.startsWith('0')
+                ? digits.slice(1)
+                : digits;
+    const phoneVariants = normalized.length >= 10
+        ? Array.from(new Set([raw, normalized, `+91${normalized}`, `91${normalized}`, `0${normalized}`]))
+        : [raw];
+
     return await prisma.user.findFirst({
-        where: { OR: [{ phone }, { email: email || undefined }] },
-        include: { role: true }
+        where: {
+            OR: [
+                { phone: { in: phoneVariants } },
+                ...(email ? [{ email: email.trim().toLowerCase() }] : []),
+            ],
+        },
+        include: { role: true },
     });
 };
 
