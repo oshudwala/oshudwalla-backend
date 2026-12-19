@@ -580,21 +580,22 @@ export const fastWalkInBook = async (
     // Validate against real schedule BEFORE creating any patient record
     await assertValidConsultationDate(body.pharmacyDoctorId, dateStr);
 
-    // If caller selected a specific slotId and it is open with remaining capacity, attach it so bookedCount increments;
-    // otherwise fall back to QueueDay token issuance for active-session walk-ins (avoids 1-person lockout).
-    let resolvedSlotId: string | undefined;
-    if (body.slotId) {
-        const pickedSlot = await prisma.appointmentSlot.findUnique({
-            where: { id: String(body.slotId) },
-            select: { id: true, pharmacyDoctorId: true, status: true, capacity: true, bookedCount: true },
-        });
-        if (
-            pickedSlot &&
-            pickedSlot.pharmacyDoctorId === body.pharmacyDoctorId &&
-            pickedSlot.status === "OPEN" &&
-            pickedSlot.bookedCount < pickedSlot.capacity
-        ) {
-            resolvedSlotId = pickedSlot.id;
+    // Enforce assigned slot capacity strictly:
+    // - If slotId was passed, forward it to bookAppointment so capacity is validated and bookedCount increments.
+    // - If slotId was omitted (e.g. Web walk-in counter), resolve slots for that date and consume an open slot
+    //   when slots exist, rejecting once all assigned slots are full.
+    let resolvedSlotId: string | undefined = body.slotId ? String(body.slotId) : undefined;
+    if (!resolvedSlotId) {
+        const { fetchSlots } = await import("../schedule/schedule.service");
+        const daySlots = await fetchSlots(body.pharmacyDoctorId, { date: dateStr }).catch(() => []);
+        if (Array.isArray(daySlots) && daySlots.length > 0) {
+            const openSlot = daySlots.find(
+                (sl: any) => sl.status === "OPEN" && Number(sl.bookedCount || 0) < Number(sl.capacity || 0)
+            );
+            if (!openSlot) {
+                throw new ApiError(409, "All assigned slots for this doctor on the selected date are full.");
+            }
+            resolvedSlotId = openSlot.id;
         }
     }
 

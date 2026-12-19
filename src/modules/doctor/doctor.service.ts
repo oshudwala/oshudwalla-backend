@@ -75,11 +75,23 @@ const attachDoctorImages = async (docs: any | any[]) => {
             const pdId = d.pharmacies?.[0]?.id;
             const rawDuty = (pdId && dutyMap[pdId]?.status) || dutyMap[d.id]?.status || (d.userId ? dutyMap[d.userId]?.status : null) || 'AVAILABLE';
             const dutyStatus = rawDuty === 'ON_BREAK' ? 'AVAILABLE' : rawDuty;
+            const pharmaciesWithDuty = Array.isArray(d.pharmacies)
+                ? d.pharmacies.map((pd: any) => {
+                    const pdRaw = (pd?.id && dutyMap[pd.id]?.status) || dutyMap[d.id]?.status || (d.userId ? dutyMap[d.userId]?.status : null) || 'AVAILABLE';
+                    const pdDuty = pdRaw === 'ON_BREAK' ? 'AVAILABLE' : pdRaw;
+                    return {
+                        ...pd,
+                        dutyStatus: pdDuty,
+                        isUnavailable: pdDuty === 'OFFLINE',
+                    };
+                })
+                : d.pharmacies;
             return {
                 ...d,
                 imageUrl: resolved,
                 dutyStatus,
                 isUnavailable: dutyStatus === 'OFFLINE',
+                pharmacies: pharmaciesWithDuty,
                 ...(resolvedFee !== null ? { consultationFeePaise: resolvedFee } : {}),
             };
         };
