@@ -180,7 +180,7 @@ export const assignOrdersToRiderTx = (riderId: string, orderIds: string[], actor
             // Generate one single-use Pickup QR per unique pharmacy in this batch
             const uniquePharmacyIds = Array.from(new Set(orders.map((o) => o.pharmacyId)));
             const pickupQrs: Array<{ id: string; pharmacyId: string; qrToken: string; expiresAt: Date }> = [];
-            const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+            const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
             for (const pharmacyId of uniquePharmacyIds) {
                 const rawToken = `QR-${batch.id}-${crypto.randomBytes(16).toString('hex')}`;
