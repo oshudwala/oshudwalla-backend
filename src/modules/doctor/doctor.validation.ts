@@ -43,6 +43,7 @@ export const addDoctorSchema = z.object({
             (val) => (val === '' || val === null || val === undefined ? 0 : Number(val)),
             z.number().min(0).default(0)
         ),
+        imageUrl: optionalNullableString(1000),
         bio: optionalNullableString(1000),
     }).refine((data) => data.phone || data.email, {
         message: "Either a valid phone number or an email must be provided",
@@ -90,6 +91,7 @@ export const updateGlobalDoctorSchema = z.object({
         qualifications: optionalNullableString(200),
         experienceYears: optionalNullableExperience,
         consultationFeePaise: optionalNullableFeePaise,
+        imageUrl: optionalNullableString(1000),
         bio: optionalNullableString(1000),
         languages: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
         specializationIds: z.array(z.string().uuid()).min(1).max(10).optional(),

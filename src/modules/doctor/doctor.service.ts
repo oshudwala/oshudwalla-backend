@@ -6,9 +6,29 @@ import { prisma } from '../../config/prisma';
 
 type Actor = { id: string; role: RoleName };
 
+const persistDoctorImage = async (doctorId: string, userId?: string | null, imageUrl?: string | null) => {
+    if (!doctorId || !imageUrl || !String(imageUrl).trim()) return;
+    const cleanUrl = String(imageUrl).trim();
+    try {
+        const cur = await prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } });
+        const prevMap = (cur?.value && typeof cur.value === 'object' ? cur.value : {}) as Record<string, string>;
+        const nextMap: Record<string, string> = { ...prevMap, [doctorId]: cleanUrl };
+        if (userId) nextMap[userId] = cleanUrl;
+        await prisma.platformSetting.upsert({
+            where: { key: 'doctor_images' },
+            update: { value: nextMap },
+            create: { key: 'doctor_images', value: nextMap },
+        });
+    } catch { /* best-effort image metadata */ }
+};
+
 export const addDoctor = async (pharmacyId: string, doctorData: any) => {
     try {
-        return await doctorRepo.onboardDoctorToPharmacy(pharmacyId, doctorData);
+        const doctor = await doctorRepo.onboardDoctorToPharmacy(pharmacyId, doctorData);
+        if (doctor?.id && doctorData.imageUrl) {
+            await persistDoctorImage(doctor.id, doctor.userId || doctor.user?.id, doctorData.imageUrl);
+        }
+        return await attachDoctorImages(doctor);
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         console.error('Add Doctor Error:', error);
@@ -17,7 +37,19 @@ export const addDoctor = async (pharmacyId: string, doctorData: any) => {
 };
 
 export const fetchPharmacyDoctors = async (pharmacyId: string) => {
-    return await doctorRepo.getPharmacyDoctors(pharmacyId);
+    const rows = await doctorRepo.getPharmacyDoctors(pharmacyId);
+    try {
+        const cur = await prisma.platformSetting.findUnique({ where: { key: 'doctor_images' } });
+        const imgMap = (cur?.value && typeof cur.value === 'object' ? cur.value : {}) as Record<string, string>;
+        return rows.map((row: any) => {
+            if (!row?.doctor) return row;
+            const d = row.doctor;
+            const resolved = imgMap[d.id] || (d.userId ? imgMap[d.userId] : '') || d.imageUrl || '';
+            return resolved ? { ...row, doctor: { ...d, imageUrl: resolved } } : row;
+        });
+    } catch {
+        return rows;
+    }
 };
 
 // ---------------- Step 4: Global Doctor Profile & PharmacyDoctor Assignment ----------------
@@ -178,7 +210,10 @@ export const updateGlobalDoctor = async (id: string, body: any, actor: Actor) =>
                 create: { key: 'doctor_fees', value: nextMap },
             });
         }
-        return updated;
+        if (body.imageUrl) {
+            await persistDoctorImage(doctorId, existing.userId, body.imageUrl);
+        }
+        return await attachDoctorImages(updated);
     } catch (error: any) {
         if (error instanceof ApiError) throw error;
         if (error?.code === 'P2002') {
@@ -224,5 +259,61 @@ export const setAssignmentStatus = async (assignmentId: string, isActive: boolea
     } catch (error: any) {
         console.error('Update assignment status error:', error);
         throw new ApiError(500, 'Failed to update assignment status');
+    }
+};
+
+export const removeGlobalDoctor = async (id: string, actor: Actor) => {
+    let existing = await doctorRepo.findDoctorById(id);
+    if (!existing) {
+        existing = await doctorRepo.findDoctorByUserId(id);
+    }
+    if (!existing) {
+        throw new ApiError(404, 'Doctor not found');
+    }
+
+    try {
+        const result = await doctorRepo.deleteGlobalDoctorWithAudit(existing, actor);
+
+        // Best-effort cleanup of auxiliary settings keys
+        try {
+            const keys = ['doctor_images', 'doctor_fees', 'featured_doctors'];
+            const settings = await prisma.platformSetting.findMany({ where: { key: { in: keys } } });
+            for (const s of settings) {
+                if (s.key === 'featured_doctors' && Array.isArray(s.value)) {
+                    const nextArr = (s.value as any[]).filter(
+                        (v) => v !== existing!.id && v !== existing!.userId
+                    );
+                    if (nextArr.length !== (s.value as any[]).length) {
+                        await prisma.platformSetting.update({
+                            where: { key: s.key },
+                            data: { value: nextArr },
+                        });
+                    }
+                } else if (s.value && typeof s.value === 'object' && !Array.isArray(s.value)) {
+                    const nextMap = { ...(s.value as Record<string, any>) };
+                    let changed = false;
+                    if (existing!.id in nextMap) {
+                        delete nextMap[existing!.id];
+                        changed = true;
+                    }
+                    if (existing!.userId && existing!.userId in nextMap) {
+                        delete nextMap[existing!.userId];
+                        changed = true;
+                    }
+                    if (changed) {
+                        await prisma.platformSetting.update({
+                            where: { key: s.key },
+                            data: { value: nextMap },
+                        });
+                    }
+                }
+            }
+        } catch { /* best-effort metadata cleanup */ }
+
+        return result;
+    } catch (error: any) {
+        if (error instanceof ApiError) throw error;
+        console.error('Delete doctor error:', error);
+        throw new ApiError(500, 'Failed to delete doctor from database');
     }
 };

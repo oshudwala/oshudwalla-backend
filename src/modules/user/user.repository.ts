@@ -11,6 +11,7 @@ const profileSelect = Prisma.validator<Prisma.UserSelect>()({
     referralCode: true,
     role: { select: { name: true } },
     patientProfile: true,
+    riderProfile: true,
     coinAccount: { select: { balance: true } }
 });
 
@@ -24,7 +25,12 @@ export const getUserProfile = async (userId: string) => {
 export const updateUserAndPatientProfile = async (
     userId: string,
     userData: Prisma.UserUpdateInput,
-    patientData: Prisma.PatientProfileUncheckedUpdateInput
+    patientData: Prisma.PatientProfileUncheckedUpdateInput,
+    riderData?: {
+        vehicleType?: string | null;
+        vehicleNumber?: string | null;
+        licenseNumber?: string | null;
+    }
 ) => {
     return await prisma.$transaction(async (tx) => {
         // 1. Email bodlale emailVerifiedAt reset hobe
@@ -46,6 +52,15 @@ export const updateUserAndPatientProfile = async (
                 where: { userId },
                 update: patientData,
                 create: { userId, ...(patientData as object) }
+            });
+        }
+
+        // 4. RiderProfile: update or create when rider fields are submitted
+        if (riderData && Object.keys(riderData).length > 0) {
+            await tx.riderProfile.upsert({
+                where: { userId },
+                update: riderData,
+                create: { userId, ...riderData }
             });
         }
 

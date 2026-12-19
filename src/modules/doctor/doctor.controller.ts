@@ -52,3 +52,9 @@ export const updateAssignmentStatus = asyncHandler(async (req: AuthRequest, res:
     const assignment = await doctorService.setAssignmentStatus(req.params.assignmentId, req.body.isActive, actor);
     res.status(200).json(new ApiResponse(200, assignment, "Doctor assignment status updated"));
 });
+
+export const removeGlobalDoctor = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const actor = { id: req.user!.userId, role: req.user!.role as RoleName };
+    const result = await doctorService.removeGlobalDoctor(req.params.id, actor);
+    res.status(200).json(new ApiResponse(200, result, "Doctor deleted successfully"));
+});

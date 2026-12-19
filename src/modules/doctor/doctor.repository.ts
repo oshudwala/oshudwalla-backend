@@ -396,3 +396,68 @@ export const updateAssignmentStatusWithAudit = (assignment: any, isActive: boole
         },
         { maxWait: 10000, timeout: 30000 }
     );
+
+export const deleteGlobalDoctorWithAudit = (doctor: any, actor: Actor) =>
+    prisma.$transaction(
+        async (tx) => {
+            const pdRows = await tx.pharmacyDoctor.findMany({
+                where: { doctorId: doctor.id },
+                select: { id: true },
+            });
+            for (const pd of pdRows) {
+                await tx.appointmentSlot.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+                await tx.appointment.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+                await tx.queueDay.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+                await tx.doctorSchedule.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+                await tx.scheduleException.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+                await tx.receptionistDoctor.deleteMany({ where: { pharmacyDoctorId: pd.id } });
+            }
+            await tx.pharmacyDoctor.deleteMany({ where: { doctorId: doctor.id } });
+            await tx.doctorSpecialization.deleteMany({ where: { doctorId: doctor.id } });
+            await tx.review.deleteMany({ where: { doctorId: doctor.id } });
+
+            await tx.doctor.delete({ where: { id: doctor.id } });
+
+            if (doctor.userId) {
+                const linkedUser = await tx.user.findUnique({
+                    where: { id: doctor.userId },
+                    include: { role: true },
+                });
+                if (linkedUser && linkedUser.role?.name === 'DOCTOR') {
+                    const uWallets = await tx.wallet.findMany({ where: { userId: doctor.userId } });
+                    for (const uw of uWallets) {
+                        await tx.ledgerEntry.deleteMany({ where: { walletId: uw.id } });
+                        await tx.withdrawalRequest.deleteMany({ where: { walletId: uw.id } });
+                        await tx.wallet.delete({ where: { id: uw.id } });
+                    }
+                    await tx.session.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.passwordResetToken.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.address.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.notification.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.notificationSetting.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.notificationPreference.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.deviceToken.deleteMany({ where: { userId: doctor.userId } });
+                    await tx.auditLog.updateMany({ where: { actorId: doctor.userId }, data: { actorId: null } });
+                    await tx.user.delete({ where: { id: doctor.userId } });
+                }
+            }
+
+            await tx.auditLog.create({
+                data: {
+                    actorId: actor.id,
+                    actorRole: actor.role,
+                    action: 'DOCTOR_DELETED',
+                    entityType: 'Doctor',
+                    entityId: doctor.id,
+                    before: {
+                        id: doctor.id,
+                        fullName: doctor.fullName,
+                        userId: doctor.userId || null,
+                    } as any,
+                },
+            });
+
+            return { id: doctor.id, deleted: true };
+        },
+        { maxWait: 10000, timeout: 30000 }
+    );
