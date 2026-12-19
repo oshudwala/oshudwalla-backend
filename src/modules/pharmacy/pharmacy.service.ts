@@ -213,7 +213,26 @@ export const adminUpdatePharmacy = async (id: string, body: any, actor: Actor) =
     if (body.hasMedicineService !== undefined) data.hasMedicineService = body.hasMedicineService;
 
     try {
-        return await pharmacyRepo.updatePharmacyWithAudit(id, existing, data, actor, 'PHARMACY_ADMIN_UPDATED');
+        const updated = await pharmacyRepo.updatePharmacyWithAudit(id, existing, data, actor, 'PHARMACY_ADMIN_UPDATED');
+        if (body.status === 'SUSPENDED' || body.status === 'ACTIVE') {
+            const staffRows = await prisma.pharmacyStaff.findMany({
+                where: { pharmacyId: id },
+                select: { userId: true },
+            });
+            const staffUserIds = staffRows.map((s) => s.userId).filter(Boolean);
+            if (staffUserIds.length > 0) {
+                await prisma.user.updateMany({
+                    where: { id: { in: staffUserIds } },
+                    data: { status: body.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE' },
+                });
+                if (body.status === 'SUSPENDED') {
+                    await prisma.session.deleteMany({
+                        where: { userId: { in: staffUserIds } },
+                    }).catch(() => {});
+                }
+            }
+        }
+        return updated;
     } catch (error: any) {
         console.error('Admin update pharmacy error:', error);
         throw new ApiError(500, 'Failed to update pharmacy');

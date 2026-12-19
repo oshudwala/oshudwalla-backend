@@ -99,8 +99,11 @@ export const getRiderCashSummary = async (riderId: string) => {
     const totalDepositedPaise = deposits
         .filter((d) => d.status === 'VERIFIED')
         .reduce((sum, d) => sum + d.amountPaise, 0);
+    const pendingDepositedPaise = deposits
+        .filter((d) => d.status !== 'VERIFIED' && d.status !== 'REJECTED')
+        .reduce((sum, d) => sum + d.amountPaise, 0);
 
-    const cashInHandPaise = Math.max(0, totalCollectedPaise - totalDepositedPaise);
+    const cashInHandPaise = Math.max(0, totalCollectedPaise - totalDepositedPaise - pendingDepositedPaise);
     const cashInHand = cashInHandPaise / 100;
 
     return {
