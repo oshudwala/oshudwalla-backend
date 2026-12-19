@@ -114,7 +114,14 @@ export const bookAppointment = async (body: any, actor: Actor) => {
     if (!body.slotId) {
         const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
         if (!body.pharmacyDoctorId || !dateIso) throw new ApiError(400, 'pharmacyDoctorId and date are required');
-        await assertValidConsultationDate(body.pharmacyDoctorId, dateIso);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new ApiError(400, 'Date must be YYYY-MM-DD');
+        if (dateIso < todayIstIso()) throw new ApiError(400, 'Cannot book an appointment for a past date');
+        const scheduleCount = await prisma.doctorSchedule.count({
+            where: { pharmacyDoctorId: body.pharmacyDoctorId, isActive: true },
+        });
+        if (scheduleCount > 0) {
+            await assertValidConsultationDate(body.pharmacyDoctorId, dateIso);
+        }
     }
     const created: any = await repo.bookAppointmentTx(actor.id, body, actor);
 

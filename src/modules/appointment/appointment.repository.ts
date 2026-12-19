@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import { AppointmentStatus, QueueStatus, RoleName } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { ApiError } from '../../utils/apiError';
+import {
+    DEFAULT_SLOT_CAPACITY,
+    matchesScheduleOnDate,
+    resolveEffectiveScheduleCapacity,
+} from '../schedule/schedule.service';
 
 type Actor = { id: string; role: RoleName };
 
@@ -65,6 +70,37 @@ export const bookAppointmentTx = (
                     throw new ApiError(400, 'Doctor or pharmacy is not active');
                 }
 
+                // Enforce assigned capacity (or default 25 when no schedules/slots are assigned)
+                const activeSchedules = await tx.doctorSchedule.findMany({
+                    where: { pharmacyDoctorId: pdc.id, isActive: true },
+                });
+                const key = targetDate.toISOString().slice(0, 10);
+                const dow = targetDate.getUTCDay();
+                const wom = Math.ceil(targetDate.getUTCDate() / 7);
+                const matched = activeSchedules.filter((s) =>
+                    matchesScheduleOnDate(s, targetDate, key, dow, wom)
+                );
+                let maxDayCapacity = DEFAULT_SLOT_CAPACITY;
+                if (activeSchedules.length > 0 && matched.length > 0) {
+                    const computedCap = matched.reduce((sum, s) => {
+                        const span = Math.max(5, Number(s.endMinute) - Number(s.startMinute));
+                        const dur = Math.max(5, Number(s.slotDurationMinutes || span));
+                        const windowCount = Math.max(1, Math.floor(span / dur));
+                        return sum + windowCount * resolveEffectiveScheduleCapacity(s);
+                    }, 0);
+                    if (computedCap > 0) maxDayCapacity = computedCap;
+                }
+                const existingActiveCount = await tx.appointment.count({
+                    where: {
+                        pharmacyDoctorId: pdc.id,
+                        appointmentDate: targetDate,
+                        status: { not: 'CANCELLED' },
+                    },
+                });
+                if (existingActiveCount >= maxDayCapacity) {
+                    throw new ApiError(409, 'All assigned slots for this doctor on the selected date are full.');
+                }
+
                 // Token issue first: row-locks QueueDay, so concurrent bookings serialize
                 const qd = await tx.queueDay.upsert({
                     where: { pharmacyDoctorId_queueDate: { pharmacyDoctorId: pdc.id, queueDate: targetDate } },
@@ -106,12 +142,34 @@ export const bookAppointmentTx = (
 
             // Lock the slot row to prevent concurrent overbooking
             const lockedSlots = await tx.$queryRaw<
-                Array<{ id: string; pharmacyDoctorId: string; slotDate: Date; capacity: number; bookedCount: number; status: string }>
-            >`SELECT id, "pharmacyDoctorId", "slotDate", capacity, "bookedCount", status FROM appointment_slots WHERE id = ${slotId}::uuid FOR UPDATE`;
+                Array<{ id: string; pharmacyDoctorId: string; slotDate: Date; startMinute: number; endMinute: number; capacity: number; bookedCount: number; status: string }>
+            >`SELECT id, "pharmacyDoctorId", "slotDate", "startMinute", "endMinute", capacity, "bookedCount", status FROM appointment_slots WHERE id = ${slotId}::uuid FOR UPDATE`;
 
             const slot = lockedSlots[0];
             if (!slot) throw new ApiError(404, 'Appointment slot not found');
             if (slot.status !== 'OPEN') throw new ApiError(400, 'This slot is blocked and not open for booking');
+            if (slot.bookedCount >= slot.capacity) {
+                const slotRules = await tx.doctorSchedule.findMany({
+                    where: { pharmacyDoctorId: slot.pharmacyDoctorId, isActive: true },
+                });
+                const slotKey = new Date(slot.slotDate).toISOString().slice(0, 10);
+                const slotDateObj = new Date(`${slotKey}T00:00:00.000Z`);
+                const matchedCap = slotRules
+                    .filter(
+                        (r) =>
+                            matchesScheduleOnDate(r, slotDateObj, slotKey, slotDateObj.getUTCDay(), Math.ceil(slotDateObj.getUTCDate() / 7)) &&
+                            slot.startMinute >= r.startMinute &&
+                            slot.endMinute <= r.endMinute
+                    )
+                    .reduce((mx, r) => Math.max(mx, resolveEffectiveScheduleCapacity(r)), 0);
+                if (matchedCap > slot.capacity) {
+                    slot.capacity = matchedCap;
+                    await tx.appointmentSlot.update({
+                        where: { id: slot.id },
+                        data: { capacity: matchedCap },
+                    });
+                }
+            }
             if (slot.bookedCount >= slot.capacity) throw new ApiError(409, 'This slot is already full');
 
             const pd = await tx.pharmacyDoctor.findUnique({

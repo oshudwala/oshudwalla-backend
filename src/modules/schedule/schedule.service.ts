@@ -8,6 +8,16 @@ type Actor = { id: string; role: RoleName };
 const toUtcDate = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
 const dateKey = (d: Date): string => d.toISOString().slice(0, 10);
 const getWeekOfMonth = (d: Date): number => Math.ceil(d.getUTCDate() / 7);
+export const DEFAULT_SLOT_CAPACITY = 25;
+
+export const resolveEffectiveScheduleCapacity = (s: any): number => {
+    const cap = Number(s?.slotCapacity || 0);
+    const dur = Number(s?.slotDurationMinutes || 0);
+    if (!Number.isFinite(cap) || cap <= 0) return DEFAULT_SLOT_CAPACITY;
+    // Legacy schedules created before explicit slotCapacity default was fixed stored 1 for session-long windows
+    if (cap === 1 && dur >= 60) return DEFAULT_SLOT_CAPACITY;
+    return cap;
+};
 
 const assertCanManagePharmacyDoctor = async (pharmacyDoctorId: string, actor: Actor) => {
     const pd = await repo.findPharmacyDoctorWithContext(pharmacyDoctorId);
@@ -69,7 +79,7 @@ export const createSchedule = async (body: any, actor: Actor) => {
             startMinute: body.startMinute,
             endMinute: body.endMinute,
             slotDurationMinutes: body.slotDurationMinutes,
-            slotCapacity: body.slotCapacity ?? 1,
+            slotCapacity: body.slotCapacity ?? DEFAULT_SLOT_CAPACITY,
             validFrom,
             validTo,
             isActive: true,
@@ -81,7 +91,14 @@ export const createSchedule = async (body: any, actor: Actor) => {
 export const fetchSchedules = async (pharmacyDoctorId: string) => {
     const pd = await repo.findPharmacyDoctorWithContext(pharmacyDoctorId);
     if (!pd) throw new ApiError(404, 'Doctor-pharmacy assignment not found');
-    return await repo.getSchedulesAndExceptions(pharmacyDoctorId);
+    const data = await repo.getSchedulesAndExceptions(pharmacyDoctorId);
+    return {
+        ...data,
+        schedules: (data.schedules || []).map((s: any) => ({
+            ...s,
+            slotCapacity: resolveEffectiveScheduleCapacity(s),
+        })),
+    };
 };
 
 export const saveException = async (body: any, actor: Actor) => {
@@ -154,7 +171,7 @@ export const generateSlots = async (body: any, actor: Actor) => {
                     slotDate: current,
                     startMinute: m,
                     endMinute: m + base.slotDurationMinutes,
-                    capacity: base.slotCapacity,
+                    capacity: resolveEffectiveScheduleCapacity(base),
                     bookedCount: 0,
                     status: 'OPEN',
                 });
@@ -169,7 +186,7 @@ export const generateSlots = async (body: any, actor: Actor) => {
                     slotDate: current,
                     startMinute: m,
                     endMinute: m + s.slotDurationMinutes,
-                    capacity: s.slotCapacity,
+                    capacity: resolveEffectiveScheduleCapacity(s),
                     bookedCount: 0,
                     status: 'OPEN',
                 });
@@ -221,7 +238,7 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                             slotDate: targetDate,
                             startMinute: m,
                             endMinute: m + s.slotDurationMinutes,
-                            capacity: s.slotCapacity || 1,
+                            capacity: resolveEffectiveScheduleCapacity(s),
                             bookedCount: 0,
                             status: 'OPEN' as SlotStatus,
                         });
@@ -262,7 +279,7 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                         (s) => sl.startMinute >= s.startMinute && sl.endMinute <= s.endMinute
                     );
                     const targetCap = rules.reduce(
-                        (mx, r) => Math.max(mx, Number(r?.slotCapacity || 0)),
+                        (mx, r) => Math.max(mx, resolveEffectiveScheduleCapacity(r)),
                         0
                     );
                     if (rules.length > 0 && sl.status === 'OPEN' && targetCap > Number(sl.capacity || 0)) {

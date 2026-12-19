@@ -3,6 +3,7 @@ import { RoleName } from '@prisma/client';
 import { ApiError } from '../../utils/apiError';
 import * as doctorRepo from './doctor.repository';
 import { prisma } from '../../config/prisma';
+import { resolveEffectiveScheduleCapacity } from '../schedule/schedule.service';
 
 type Actor = { id: string; role: RoleName };
 
@@ -81,6 +82,12 @@ const attachDoctorImages = async (docs: any | any[]) => {
                     const pdDuty = pdRaw === 'ON_BREAK' ? 'AVAILABLE' : pdRaw;
                     return {
                         ...pd,
+                        schedules: Array.isArray(pd?.schedules)
+                            ? pd.schedules.map((s: any) => ({
+                                ...s,
+                                slotCapacity: resolveEffectiveScheduleCapacity(s),
+                            }))
+                            : pd?.schedules,
                         dutyStatus: pdDuty,
                         isUnavailable: pdDuty === 'OFFLINE',
                     };

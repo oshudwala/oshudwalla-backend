@@ -740,7 +740,7 @@ model DoctorSchedule {
   startMinute         Int
   endMinute           Int
   slotDurationMinutes Int
-  slotCapacity        Int            @default(1)
+  slotCapacity        Int            @default(25)
   validFrom           DateTime       @db.Date
   validTo             DateTime?      @db.Date
   isActive            Boolean        @default(true)
