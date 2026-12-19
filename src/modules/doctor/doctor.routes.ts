@@ -6,6 +6,7 @@ import {
     getDoctorById,
     createGlobalDoctor,
     updateGlobalDoctor,
+    removeGlobalDoctor,
     assignDoctor,
     updateAssignmentStatus,
 } from './doctor.controller';
@@ -198,5 +199,6 @@ router.patch('/availability/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'REC
 
 // Single doctor profile update (Admin or linked Pharmacy/Clinic Receptionist)
 router.put('/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'RECEPTIONIST'), validate(updateGlobalDoctorSchema), updateGlobalDoctor);
+router.delete('/:id', authorizeRoles('SUPER_ADMIN'), validate(getDoctorByIdSchema), removeGlobalDoctor);
 
 export default router;

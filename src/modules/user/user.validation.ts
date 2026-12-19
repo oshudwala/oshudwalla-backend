@@ -49,5 +49,12 @@ export const updateProfileSchema = z.object({
         bloodGroup: optionalText(30),
         allergies: optionalText(1000),
         medicalNotes: optionalText(2000),
+        avatarUrl: optionalText(1000),
+        vehicleType: optionalText(120),
+        vehicleNumber: optionalText(40),
+        licenseNumber: optionalText(60),
+        zone: optionalText(150),
+        address: optionalText(300),
+        upiId: optionalText(120),
     })
 });
