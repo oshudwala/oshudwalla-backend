@@ -168,32 +168,85 @@ router.patch('/availability/:id', authorizeRoles('SUPER_ADMIN', 'PHARMACY', 'REC
     try {
         const id = String(req.params.id || '').trim();
         const status = String(req.body?.status || '').toUpperCase();
-        const doctorId = req.body?.doctorId ? String(req.body.doctorId).trim() : null;
+        const reqScope = String(req.body?.scope || '').toUpperCase();
         const allowed = new Set(['AVAILABLE', 'OFFLINE', 'IN_CONSULTATION']);
         if (!id || !allowed.has(status)) {
             return res.status(400).json({ success: false, message: 'Valid id and status (AVAILABLE, OFFLINE, IN_CONSULTATION) are required' });
         }
         const { prisma } = await import('../../config/prisma');
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+        const pdRow = isUuid
+            ? await prisma.pharmacyDoctor.findUnique({
+                where: { id },
+                select: { id: true, pharmacyId: true, doctorId: true, doctor: { select: { userId: true } } },
+            })
+            : null;
+
+        const isClinicScoped = Boolean(pdRow) || reqScope === 'CLINIC';
         const existing = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
         const map: Record<string, any> =
             existing?.value && typeof existing.value === 'object' && !Array.isArray(existing.value)
                 ? { ...(existing.value as Record<string, any>) }
                 : {};
-        const entry = { status, updatedAt: new Date().toISOString(), updatedBy: (req as any).user?.userId || null };
-        map[id] = entry;
-        if (doctorId) map[doctorId] = entry;
+
+        const updatedBy = (req as any).user?.userId || null;
+        if (isClinicScoped) {
+            // Only affect this specific clinic's PharmacyDoctor assignment — never other clinics
+            map[id] = {
+                status,
+                scope: 'CLINIC',
+                pharmacyDoctorId: pdRow?.id || id,
+                pharmacyId: pdRow?.pharmacyId || (req.body?.pharmacyId ? String(req.body.pharmacyId).trim() : null),
+                doctorId: pdRow?.doctorId || null,
+                updatedAt: new Date().toISOString(),
+                updatedBy,
+            };
+            // Clean up any legacy unscoped global key written by older clinic toggles so other clinics stay unaffected
+            if (pdRow?.doctorId && map[pdRow.doctorId] && map[pdRow.doctorId].scope !== 'GLOBAL') {
+                delete map[pdRow.doctorId];
+            }
+            if (pdRow?.doctor?.userId && map[pdRow.doctor.userId] && map[pdRow.doctor.userId].scope !== 'GLOBAL') {
+                delete map[pdRow.doctor.userId];
+            }
+        } else {
+            map[id] = {
+                status,
+                scope: 'GLOBAL',
+                updatedAt: new Date().toISOString(),
+                updatedBy,
+            };
+        }
+
         await prisma.platformSetting.upsert({
             where: { key: 'doctor_duty_statuses' },
-            update: { value: map as any, updatedBy: (req as any).user?.userId || null },
-            create: { key: 'doctor_duty_statuses', value: map as any, updatedBy: (req as any).user?.userId || null },
+            update: { value: map as any, updatedBy },
+            create: { key: 'doctor_duty_statuses', value: map as any, updatedBy },
         });
         doctorPublicCache.clear();
         clearPharmacyPublicCache();
         try {
             const { getIO } = await import('../../config/socket');
-            getIO()?.emit('doctor-availability:changed', { id, doctorId, status });
+            getIO()?.emit('doctor-availability:changed', {
+                id,
+                pharmacyDoctorId: pdRow?.id || (isClinicScoped ? id : null),
+                pharmacyId: pdRow?.pharmacyId || null,
+                doctorId: pdRow?.doctorId || (isClinicScoped ? null : id),
+                scope: isClinicScoped ? 'CLINIC' : 'GLOBAL',
+                status,
+            });
         } catch {}
-        return res.status(200).json({ success: true, data: { id, doctorId, status, statuses: map } });
+        return res.status(200).json({
+            success: true,
+            data: {
+                id,
+                pharmacyDoctorId: pdRow?.id || (isClinicScoped ? id : null),
+                pharmacyId: pdRow?.pharmacyId || null,
+                doctorId: pdRow?.doctorId || null,
+                scope: isClinicScoped ? 'CLINIC' : 'GLOBAL',
+                status,
+                statuses: map,
+            },
+        });
     } catch (e) { return next(e); }
 });
 

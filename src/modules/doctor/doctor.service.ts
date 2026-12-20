@@ -73,12 +73,13 @@ const attachDoctorImages = async (docs: any | any[]) => {
             const assignedFee = d.pharmacies?.[0]?.consultationFeePaise;
             const storedFee = feeMap[d.id] ?? (d.userId ? feeMap[d.userId] : undefined);
             const resolvedFee = assignedFee ?? storedFee ?? d.consultationFeePaise ?? null;
-            const pdId = d.pharmacies?.[0]?.id;
-            const rawDuty = (pdId && dutyMap[pdId]?.status) || dutyMap[d.id]?.status || (d.userId ? dutyMap[d.userId]?.status : null) || 'AVAILABLE';
-            const dutyStatus = rawDuty === 'ON_BREAK' ? 'AVAILABLE' : rawDuty;
+            const globalEntry =
+                (dutyMap[d.id]?.scope === 'GLOBAL' ? dutyMap[d.id] : null) ||
+                (d.userId && dutyMap[d.userId]?.scope === 'GLOBAL' ? dutyMap[d.userId] : null);
+            const globalRawDuty = globalEntry?.status || null;
             const pharmaciesWithDuty = Array.isArray(d.pharmacies)
                 ? d.pharmacies.map((pd: any) => {
-                    const pdRaw = (pd?.id && dutyMap[pd.id]?.status) || dutyMap[d.id]?.status || (d.userId ? dutyMap[d.userId]?.status : null) || 'AVAILABLE';
+                    const pdRaw = (pd?.id && dutyMap[pd.id]?.status) || globalRawDuty || 'AVAILABLE';
                     const pdDuty = pdRaw === 'ON_BREAK' ? 'AVAILABLE' : pdRaw;
                     return {
                         ...pd,
@@ -93,6 +94,15 @@ const attachDoctorImages = async (docs: any | any[]) => {
                     };
                 })
                 : d.pharmacies;
+
+            let dutyStatus = 'AVAILABLE';
+            if (Array.isArray(pharmaciesWithDuty) && pharmaciesWithDuty.length > 0) {
+                const allOffline = pharmaciesWithDuty.every((pd: any) => pd.dutyStatus === 'OFFLINE');
+                const anyInConsultation = pharmaciesWithDuty.some((pd: any) => pd.dutyStatus === 'IN_CONSULTATION');
+                dutyStatus = allOffline ? 'OFFLINE' : (anyInConsultation ? 'IN_CONSULTATION' : 'AVAILABLE');
+            } else if (globalRawDuty) {
+                dutyStatus = globalRawDuty === 'ON_BREAK' ? 'AVAILABLE' : globalRawDuty;
+            }
             return {
                 ...d,
                 imageUrl: resolved,

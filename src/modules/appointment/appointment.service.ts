@@ -234,13 +234,15 @@ export const bookAppointment = async (body: any, actor: Actor) => {
             });
             const dutySetting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
             const dutyMap = (dutySetting?.value && typeof dutySetting.value === 'object' ? dutySetting.value : {}) as Record<string, any>;
+            const globalEntry =
+                (pdRow?.doctorId && dutyMap[pdRow.doctorId]?.scope === 'GLOBAL' ? dutyMap[pdRow.doctorId] : null) ||
+                (pdRow?.doctor?.userId && dutyMap[pdRow.doctor.userId]?.scope === 'GLOBAL' ? dutyMap[pdRow.doctor.userId] : null);
             const status =
                 dutyMap[checkPdId]?.status ||
-                (pdRow?.doctorId ? dutyMap[pdRow.doctorId]?.status : null) ||
-                (pdRow?.doctor?.userId ? dutyMap[pdRow.doctor.userId]?.status : null) ||
+                globalEntry?.status ||
                 'AVAILABLE';
             if (status === 'OFFLINE') {
-                throw new ApiError(400, 'This doctor is currently unavailable. Booking will reopen once the clinic marks the doctor as Available.');
+                throw new ApiError(400, 'This doctor is currently unavailable at this clinic. Booking will reopen once this clinic marks the doctor as Available.');
             }
         }
     }
