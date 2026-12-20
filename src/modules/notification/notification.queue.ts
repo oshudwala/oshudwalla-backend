@@ -1,7 +1,7 @@
 import { prisma } from '../../config/prisma';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
-import { sendFcmPush } from '../../config/firebase';
+import { sendFcmToUser } from '../../config/firebase';
 import { sendWebPushToUser } from '../../config/webPush';
 
 export interface NotificationPayload {
@@ -33,7 +33,7 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
     emitToUser(payload.userId, 'new_notification', saved);
     console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
-    // 3. Background Web Push (works when Chrome is closed) + Android FCM Push
+    // 3. Background Web Push (works when Chrome is closed) + Mobile FCM Push
     void (async () => {
       try {
         await sendWebPushToUser(payload.userId, {
@@ -43,6 +43,8 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
           url: payload.data?.link || '/',
           data: {
             notificationId: saved.id,
+            category: saved.category,
+            eventType: saved.eventType,
             ...(payload.data || {}),
           },
         });
@@ -51,17 +53,17 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
       }
 
       try {
-        const deviceTokens = await prisma.deviceToken.findMany({
-          where: { userId: payload.userId, isActive: true, platform: { not: 'WEB' } },
-          select: { token: true },
-        });
-        const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
-        if (tokens.length > 0) {
-          await sendFcmPush(tokens, payload.title, payload.body, {
+        await sendFcmToUser(payload.userId, {
+          title: payload.title,
+          body: payload.body,
+          category: String(saved.category || 'ORDER'),
+          eventType: String(saved.eventType || 'ORDER_UPDATE'),
+          priority: String(saved.priority || 'NORMAL'),
+          data: {
             notificationId: saved.id,
             ...(payload.data || {}),
-          });
-        }
+          },
+        });
       } catch (err) {
         console.warn('FCM background push warning:', err);
       }

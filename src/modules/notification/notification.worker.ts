@@ -1,10 +1,7 @@
-import { PrismaClient } from '@prisma/client';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
-import { sendFcmPush } from '../../config/firebase';
+import { sendFcmToUser } from '../../config/firebase';
 import { sendWebPushToUser } from '../../config/webPush';
-
-const prisma = new PrismaClient();
 
 export interface NotificationJobPayload {
   userId: string;
@@ -17,7 +14,7 @@ export interface NotificationJobPayload {
 }
 
 /**
- * Direct notification processor (DB + WebSocket + Android FCM).
+ * Direct notification processor (DB + WebSocket + Mobile FCM).
  * BullMQ/Redis is intentionally bypassed so Redis is reserved strictly for Login OTP.
  */
 export const processNotificationJob = async (payload: NotificationJobPayload) => {
@@ -47,25 +44,26 @@ export const processNotificationJob = async (payload: NotificationJobPayload) =>
     body,
     tag: saved.id,
     url: data?.link || '/',
-    data: { notificationId: saved.id, ...(data || {}) },
+    data: {
+      notificationId: saved.id,
+      category: saved.category,
+      eventType: saved.eventType,
+      ...(data || {}),
+    },
   });
 
-  // 4. Android FCM push
-  try {
-    const deviceTokens = await prisma.deviceToken.findMany({
-      where: { userId, isActive: true, platform: { not: 'WEB' } },
-      select: { token: true },
-    });
-    const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
-    if (tokens.length > 0) {
-      await sendFcmPush(tokens, title, body, {
-        notificationId: saved.id,
-        ...(data || {}),
-      });
-    }
-  } catch (err) {
-    console.warn('FCM push warning:', err);
-  }
+  // 4. Mobile FCM push
+  await sendFcmToUser(userId, {
+    title,
+    body,
+    category: String(saved.category || 'SYSTEM'),
+    eventType: String(saved.eventType || 'PUSH_NOTIFICATION'),
+    priority: String(saved.priority || 'NORMAL'),
+    data: {
+      notificationId: saved.id,
+      ...(data || {}),
+    },
+  });
 
   return {
     status: 'sent',

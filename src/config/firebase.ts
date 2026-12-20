@@ -1,19 +1,126 @@
+import fs from 'fs';
+import path from 'path';
 import admin from 'firebase-admin';
+import { prisma } from './prisma';
 
 let isFirebaseReady = false;
 
+const parseRawServiceAccountJson = (raw: string): Record<string, any> => {
+  let trimmed = String(raw || '').trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.startsWith('{"'))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+
+  let parsed: Record<string, any>;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    // Fallback if hosting env or double-quoted .env unescaped \n inside private_key
+    const repaired = trimmed.replace(/\r?\n/g, '\\n');
+    parsed = JSON.parse(repaired);
+  }
+
+  if (typeof parsed?.private_key === 'string') {
+    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+  }
+  return parsed;
+};
+
+const loadServiceAccount = (): Record<string, any> | null => {
+  try {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      return parseRawServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+    }
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_BASE64) {
+      const decoded = Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64, 'base64').toString('utf8');
+      return parseRawServiceAccountJson(decoded);
+    }
+    if (
+      process.env.FIREBASE_PROJECT_ID &&
+      process.env.FIREBASE_CLIENT_EMAIL &&
+      process.env.FIREBASE_PRIVATE_KEY
+    ) {
+      return {
+        type: 'service_account',
+        project_id: process.env.FIREBASE_PROJECT_ID.trim(),
+        client_email: process.env.FIREBASE_CLIENT_EMAIL.trim(),
+        private_key: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+      };
+    }
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_PATH) {
+      const resolved = path.resolve(process.cwd(), process.env.FIREBASE_SERVICE_ACCOUNT_PATH);
+      if (fs.existsSync(resolved)) {
+        return JSON.parse(fs.readFileSync(resolved, 'utf8'));
+      }
+    }
+  } catch (err: any) {
+    console.warn('⚠️ Firebase service account parse warning:', err?.message || err);
+  }
+  return null;
+};
+
 try {
-  if (!admin.apps.length && process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const serviceAccount = loadServiceAccount();
+  if (!admin.apps.length && serviceAccount) {
     admin.initializeApp({
       credential: admin.credential.cert(serviceAccount),
     });
     isFirebaseReady = true;
-    console.log('🔥 Firebase Admin initialized for Android FCM');
+    console.log('🔥 Firebase Admin initialized for Mobile FCM Push');
+  } else if (admin.apps.length > 0) {
+    isFirebaseReady = true;
+  } else {
+    console.warn(
+      '⚠️ Firebase Admin not configured (set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_BASE64, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)'
+    );
   }
 } catch (err: any) {
-  console.warn('⚠️ Firebase Admin init skipped:', err.message);
+  console.warn('⚠️ Firebase Admin init skipped:', err?.message || err);
 }
+
+export const isFirebaseConfigured = () => isFirebaseReady;
+
+const INVALID_FCM_ERROR_CODES = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token',
+  'messaging/mismatched-credential',
+]);
+
+const isInsideQuietHours = (
+  startMin: number | null | undefined,
+  endMin: number | null | undefined,
+  timeZone?: string | null
+) => {
+  if (
+    startMin === null ||
+    startMin === undefined ||
+    endMin === null ||
+    endMin === undefined
+  ) {
+    return false;
+  }
+  try {
+    const tz = timeZone || 'Asia/Kolkata';
+    const timeStr = new Date().toLocaleTimeString('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const [hh, mm] = timeStr.split(':').map(Number);
+    if (Number.isNaN(hh) || Number.isNaN(mm)) return false;
+    const nowMin = hh * 60 + mm;
+    if (startMin <= endMin) {
+      return nowMin >= startMin && nowMin < endMin;
+    }
+    return nowMin >= startMin || nowMin < endMin;
+  } catch {
+    return false;
+  }
+};
 
 export const sendFcmPush = async (
   tokens: string[],
@@ -21,30 +128,202 @@ export const sendFcmPush = async (
   body: string,
   data: Record<string, any> = {}
 ) => {
-  if (!isFirebaseReady || !tokens.length) return;
+  const uniqueTokens = Array.from(new Set((tokens || []).map((t) => String(t || '').trim()).filter(Boolean)));
+  if (!isFirebaseReady || uniqueTokens.length === 0) {
+    return { sent: 0, total: uniqueTokens.length };
+  }
 
   // FCM data values must be strings
   const stringData: Record<string, string> = {};
-  Object.entries(data).forEach(([k, v]) => {
+  Object.entries({ title, body, ...data }).forEach(([k, v]) => {
     if (v !== undefined && v !== null) {
       stringData[k] = typeof v === 'string' ? v : JSON.stringify(v);
     }
   });
 
+  const tag = stringData.notificationId || stringData.announcementId || stringData.tag || undefined;
+  let totalSent = 0;
+
+  // Send in chunks of 500 (FCM multicast limit)
+  for (let i = 0; i < uniqueTokens.length; i += 500) {
+    const batch = uniqueTokens.slice(i, i + 500);
+    try {
+      const response = await admin.messaging().sendEachForMulticast({
+        tokens: batch,
+        notification: { title, body },
+        data: stringData,
+        android: {
+          priority: 'high',
+          notification: {
+            sound: 'default',
+            channelId: 'oshudwala_orders',
+            ...(tag ? { tag } : {}),
+          },
+        },
+        apns: {
+          headers: {
+            'apns-priority': '10',
+            ...(tag ? { 'apns-collapse-id': tag.slice(0, 64) } : {}),
+          },
+          payload: {
+            aps: {
+              alert: { title, body },
+              sound: 'default',
+            },
+          },
+        },
+      });
+
+      totalSent += response.successCount || 0;
+
+      const deadTokensByReason: Record<string, string[]> = {};
+      response.responses?.forEach((resItem, idx) => {
+        if (!resItem.success) {
+          const code = resItem.error?.code || 'unknown';
+          if (INVALID_FCM_ERROR_CODES.has(code)) {
+            if (!deadTokensByReason[code]) deadTokensByReason[code] = [];
+            deadTokensByReason[code].push(batch[idx]);
+          }
+        }
+      });
+
+      for (const [reason, badTokens] of Object.entries(deadTokensByReason)) {
+        if (badTokens.length > 0) {
+          await prisma.deviceToken
+            .updateMany({
+              where: { token: { in: badTokens } },
+              data: {
+                isActive: false,
+                invalidatedAt: new Date(),
+                invalidReason: reason,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (err: any) {
+      console.warn('⚠️ FCM send error:', err?.message || err);
+    }
+  }
+
+  return { sent: totalSent, total: uniqueTokens.length };
+};
+
+export const sendFcmToUser = async (
+  userId: string,
+  payload: {
+    title: string;
+    body: string;
+    category?: string;
+    eventType?: string;
+    priority?: string;
+    data?: Record<string, any>;
+  }
+) => {
+  if (!isFirebaseReady || !userId || !payload?.title || !payload?.body) {
+    return { sent: 0, total: 0 };
+  }
+
   try {
-    await admin.messaging().sendEachForMulticast({
-      tokens,
-      notification: { title, body },
-      data: stringData,
-      android: {
-        priority: 'high',
-        notification: {
-          sound: 'default',
-          channelId: 'oshudwala_orders',
+    const [globalSetting, categoryPref, deviceTokens] = await Promise.all([
+      prisma.notificationSetting.findUnique({ where: { userId } }),
+      payload.category
+        ? prisma.notificationPreference
+            .findUnique({
+              where: { userId_category: { userId, category: payload.category as any } },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+      prisma.deviceToken.findMany({
+        where: { userId, isActive: true, platform: { not: 'WEB' } },
+        select: { token: true },
+      }),
+    ]);
+
+    if (globalSetting && globalSetting.pushEnabled === false) {
+      return { sent: 0, total: 0 };
+    }
+    if (categoryPref && categoryPref.pushEnabled === false) {
+      return { sent: 0, total: 0 };
+    }
+    if (
+      payload.priority !== 'URGENT' &&
+      globalSetting &&
+      isInsideQuietHours(
+        globalSetting.quietStartMinute,
+        globalSetting.quietEndMinute,
+        globalSetting.timezone
+      )
+    ) {
+      return { sent: 0, total: 0 };
+    }
+
+    const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
+    if (tokens.length === 0) return { sent: 0, total: 0 };
+
+    return await sendFcmPush(tokens, payload.title, payload.body, {
+      ...(payload.data || {}),
+      ...(payload.category ? { category: payload.category } : {}),
+      ...(payload.eventType ? { eventType: payload.eventType } : {}),
+    });
+  } catch (err: any) {
+    console.warn('⚠️ FCM sendToUser warning:', err?.message || err);
+    return { sent: 0, total: 0 };
+  }
+};
+
+export const sendFcmToRoles = async (
+  targetRoles: string[],
+  payload: {
+    title: string;
+    body: string;
+    tag?: string;
+    data?: Record<string, any>;
+  }
+) => {
+  if (!isFirebaseReady || !payload?.title || !payload?.body) {
+    return { sent: 0, total: 0 };
+  }
+
+  try {
+    const normalizedRoles = (targetRoles || []).map((r) => String(r).trim().toUpperCase()).filter(Boolean);
+    const isAll = normalizedRoles.length === 0 || normalizedRoles.includes('ALL');
+
+    const deviceRows = await prisma.deviceToken.findMany({
+      where: { isActive: true, platform: { not: 'WEB' } },
+      select: {
+        token: true,
+        user: {
+          select: {
+            status: true,
+            role: { select: { name: true } },
+            notificationSetting: { select: { pushEnabled: true } },
+          },
         },
       },
     });
+
+    const tokens = deviceRows
+      .filter((row) => {
+        if (row.user?.status && row.user.status !== 'ACTIVE') return false;
+        if (row.user?.notificationSetting && row.user.notificationSetting.pushEnabled === false) {
+          return false;
+        }
+        if (isAll) return true;
+        const roleName = String(row.user?.role?.name || '').toUpperCase();
+        return normalizedRoles.includes(roleName);
+      })
+      .map((row) => row.token)
+      .filter(Boolean);
+
+    if (tokens.length === 0) return { sent: 0, total: 0 };
+
+    return await sendFcmPush(tokens, payload.title, payload.body, {
+      ...(payload.tag ? { tag: payload.tag } : {}),
+      ...(payload.data || {}),
+    });
   } catch (err: any) {
-    console.warn('⚠️ FCM send error:', err.message);
+    console.warn('⚠️ FCM sendToRoles warning:', err?.message || err);
+    return { sent: 0, total: 0 };
   }
 };

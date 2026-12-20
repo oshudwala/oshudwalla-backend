@@ -2,6 +2,7 @@ import { ApiError } from '../../utils/apiError';
 import * as notificationRepo from './notification.repository';
 import { emitToUser } from '../../config/socket';
 import { sendWebPushToUser } from '../../config/webPush';
+import { sendFcmToUser } from '../../config/firebase';
 
 export const registerDeviceToken = async (userId: string, fcmToken: string, deviceType: string, deviceId?: string) => {
     if (!userId) throw new ApiError(401, 'Unauthorized access');
@@ -102,13 +103,31 @@ export const createNotification = async (userId: string, data: any) => {
         priority: data.priority || 'NORMAL',
     });
 
+    const targetLink = data.data?.link || (created.category === 'APPOINTMENT' ? '/appointments' : '/');
     emitToUser(targetUserId, 'new_notification', created);
     void sendWebPushToUser(targetUserId, {
         title: created.title,
         body: created.body,
         tag: created.id,
-        url: data.data?.link || (created.category === 'APPOINTMENT' ? '/appointments' : '/'),
-        data: { notificationId: created.id, ...(data.data || {}) },
+        url: targetLink,
+        data: {
+            notificationId: created.id,
+            category: created.category,
+            eventType: created.eventType,
+            ...(data.data || {}),
+        },
+    });
+    void sendFcmToUser(targetUserId, {
+        title: created.title,
+        body: created.body,
+        category: String(created.category || 'SYSTEM'),
+        eventType: String(created.eventType || 'MANUAL_ALERT'),
+        priority: String(created.priority || 'NORMAL'),
+        data: {
+            notificationId: created.id,
+            link: targetLink,
+            ...(data.data || {}),
+        },
     });
 
     return created;

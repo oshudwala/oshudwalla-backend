@@ -3,21 +3,30 @@ import { PrismaClient } from '@prisma/client';
 const prisma = new PrismaClient();
 
 export const saveOrUpdateDeviceToken = async (userId: string, fcmToken: string, deviceType: any, deviceId?: string) => {
-    const existingToken = await prisma.deviceToken.findFirst({
-        where: { userId, token: fcmToken }
-    });
+    const normalizedToken = String(fcmToken || '').trim();
+    const now = new Date();
 
-    if (existingToken) {
-        return existingToken;
-    }
-
-    return await prisma.deviceToken.create({
-        data: {
+    // Upsert strictly by unique token so switching accounts/profiles on the same device
+    // transfers token ownership cleanly and reactivates previously invalidated tokens.
+    return await prisma.deviceToken.upsert({
+        where: { token: normalizedToken },
+        update: {
             userId,
-            token: fcmToken,
             platform: deviceType,
-            deviceId: deviceId || ""
-        }
+            ...(deviceId !== undefined ? { deviceId } : {}),
+            isActive: true,
+            invalidatedAt: null,
+            invalidReason: null,
+            lastSeenAt: now,
+        },
+        create: {
+            userId,
+            token: normalizedToken,
+            platform: deviceType,
+            deviceId: deviceId || "",
+            isActive: true,
+            lastSeenAt: now,
+        },
     });
 };
 
