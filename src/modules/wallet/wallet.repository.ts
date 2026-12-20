@@ -11,50 +11,71 @@ const ownerTypeForRole = (role: RoleName): WalletOwnerType => {
     return 'CUSTOMER';
 };
 
-const resolvePharmacyWalletOwnerKey = async (db: any, userId: string): Promise<{ ownerKey: string; walletUserId: string | null }> => {
+const resolvePharmacyWalletOwnerKey = async (
+    db: any,
+    userId: string
+): Promise<{ ownerKey: string; walletUserId: string | null; pharmacyId: string | null }> => {
     const staff = await db.pharmacyStaff.findFirst({
         where: { userId, isActive: true },
         select: { pharmacyId: true },
     });
 
     if (!staff?.pharmacyId) {
-        return { ownerKey: `PHARMACY:${userId}`, walletUserId: userId };
+        return { ownerKey: `PHARMACY:${userId}`, walletUserId: userId, pharmacyId: null };
     }
 
-    // Match the exact priority used by creditPharmacyOrderEarningTx
     const allStaff = await db.pharmacyStaff.findMany({
         where: { pharmacyId: staff.pharmacyId, isActive: true },
-        select: { userId: true, role: true },
+        select: { userId: true, staffRole: true },
     });
 
+    const staffUserIds = Array.from(new Set([userId, ...allStaff.map((s: any) => s.userId)]));
     const candidateKeys = Array.from(
         new Set([
-            `PHARMACY:${userId}`,
-            ...allStaff.map((s: any) => `PHARMACY:${s.userId}`),
             `PHARMACY:${staff.pharmacyId}`,
+            ...staffUserIds.map((uid) => `PHARMACY:${uid}`),
         ])
     );
 
+    // Match the exact same wallets that Admin sees in getAdminPharmacyWallets
     const existingWallets = await db.wallet.findMany({
-        where: { ownerKey: { in: candidateKeys } },
-        select: { ownerKey: true, userId: true, balancePaise: true, heldPaise: true },
+        where: {
+            ownerType: 'PHARMACY',
+            OR: [
+                { pharmacyId: staff.pharmacyId },
+                { ownerKey: { in: candidateKeys } },
+                { userId: { in: staffUserIds } },
+            ],
+        },
+        select: { id: true, ownerKey: true, userId: true, pharmacyId: true, balancePaise: true, heldPaise: true },
     });
 
-    // Prefer the wallet that actually holds balance/activity for this pharmacy
-    const fundedWallet = existingWallets.find((w: any) => w.balancePaise > BigInt(0) || w.heldPaise > BigInt(0));
-    if (fundedWallet) {
-        return { ownerKey: fundedWallet.ownerKey, walletUserId: fundedWallet.userId || userId };
+    const matchedWallet =
+        existingWallets.find((w: any) => w.balancePaise > BigInt(0) || w.heldPaise > BigInt(0)) ||
+        existingWallets.find((w: any) => w.pharmacyId === staff.pharmacyId) ||
+        existingWallets[0];
+
+    if (matchedWallet) {
+        return {
+            ownerKey: matchedWallet.ownerKey,
+            walletUserId: matchedWallet.userId || userId,
+            pharmacyId: matchedWallet.pharmacyId || staff.pharmacyId,
+        };
     }
 
     const ownerStaff =
-        allStaff.find((s: any) => String(s.role || '').toUpperCase() === 'OWNER') ||
+        allStaff.find((s: any) => String(s.staffRole || '').toUpperCase() === 'OWNER') ||
         allStaff[0];
 
     if (ownerStaff?.userId) {
-        return { ownerKey: `PHARMACY:${ownerStaff.userId}`, walletUserId: ownerStaff.userId };
+        return {
+            ownerKey: `PHARMACY:${ownerStaff.userId}`,
+            walletUserId: ownerStaff.userId,
+            pharmacyId: staff.pharmacyId,
+        };
     }
 
-    return { ownerKey: `PHARMACY:${userId}`, walletUserId: userId };
+    return { ownerKey: `PHARMACY:${staff.pharmacyId}`, walletUserId: userId, pharmacyId: staff.pharmacyId };
 };
 
 export const serializeBigInts = (obj: any): any =>
@@ -195,11 +216,42 @@ export const listWithdrawals = async (actor: Actor) => {
         if (profile) targetUserId = profile.userId;
     }
 
+    let pharmacyWalletIds: string[] = [];
+    if (actor.role === 'PHARMACY' || actor.role === 'RECEPTIONIST') {
+        const staff = await prisma.pharmacyStaff.findFirst({
+            where: { userId: actor.id, isActive: true },
+            select: { pharmacyId: true },
+        });
+        if (staff?.pharmacyId) {
+            const allStaff = await prisma.pharmacyStaff.findMany({
+                where: { pharmacyId: staff.pharmacyId, isActive: true },
+                select: { userId: true },
+            });
+            const staffUserIds = Array.from(new Set([actor.id, ...allStaff.map((s) => s.userId)]));
+            const candidateKeys = Array.from(
+                new Set([`PHARMACY:${staff.pharmacyId}`, ...staffUserIds.map((uid) => `PHARMACY:${uid}`)])
+            );
+            const matchedWallets = await prisma.wallet.findMany({
+                where: {
+                    ownerType: 'PHARMACY',
+                    OR: [
+                        { pharmacyId: staff.pharmacyId },
+                        { ownerKey: { in: candidateKeys } },
+                        { userId: { in: staffUserIds } },
+                    ],
+                },
+                select: { id: true },
+            });
+            pharmacyWalletIds = matchedWallets.map((w) => w.id);
+        }
+    }
+
     let rows = await prisma.withdrawalRequest.findMany({
         where: actor.role === 'SUPER_ADMIN' ? {} : {
             OR: [
                 { requestedById: targetUserId },
                 ...(targetUserId !== actor.id && isUuid(actor.id) ? [{ requestedById: actor.id }] : []),
+                ...(pharmacyWalletIds.length > 0 ? [{ walletId: { in: pharmacyWalletIds } }] : []),
             ],
         },
         orderBy: { requestedAt: 'desc' },
