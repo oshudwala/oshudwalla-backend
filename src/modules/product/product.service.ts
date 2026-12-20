@@ -40,7 +40,21 @@ export const formatProduct = (p: any) => {
 };
 
 export const listProducts = async (q: any) => {
-    const where: Prisma.ProductWhereInput = { isActive: true };
+    const where: Prisma.ProductWhereInput = {
+        isActive: true,
+        AND: [
+            { NOT: { description: { contains: '"isAutoProvisioned":true' } } },
+            {
+                NOT: {
+                    AND: [
+                        { manufacturer: null },
+                        { imageUrls: { isEmpty: true } },
+                        { description: { contains: '"brand":"Oshud Wala Assured"' } },
+                    ],
+                },
+            },
+        ],
+    };
     if (q.categoryId) {
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.categoryId);
         if (isUuid) {

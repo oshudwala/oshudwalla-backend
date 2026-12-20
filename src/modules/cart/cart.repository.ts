@@ -75,6 +75,7 @@ export const autoProvisionProduct = async (meta: any) => {
         genericName: meta.genericName || null,
         inStock: meta.inStock !== false,
         isRxRequired: requiresRx,
+        isAutoProvisioned: true,
     });
 
     let catId = defaultCategory.id;
