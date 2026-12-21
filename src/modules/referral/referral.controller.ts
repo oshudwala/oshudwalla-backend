@@ -19,7 +19,7 @@ export const applyReferral = asyncHandler(async (req: AuthRequest, res: Response
 });
 
 export const rewardReferral = asyncHandler(async (req: AuthRequest, res: Response) => {
-    const rewardCoins = req.body.rewardCoins !== undefined ? Number(req.body.rewardCoins) : 5000;
+    const rewardCoins = req.body.rewardCoins !== undefined ? Number(req.body.rewardCoins) : 2500;
     const data = await service.rewardReferral(req.params.id, rewardCoins, actorOf(req));
     res.status(200).json(new ApiResponse(200, data, 'Referral rewarded and coins credited'));
 });

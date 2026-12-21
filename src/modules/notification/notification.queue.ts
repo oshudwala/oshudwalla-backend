@@ -12,6 +12,7 @@ export interface NotificationPayload {
   category?: any;
   eventType?: string;
   priority?: any;
+  awaitPush?: boolean;
 }
 
 export const enqueueNotification = async (payload: NotificationPayload) => {
@@ -34,7 +35,7 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
     console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
     // 3. Background Web Push (works when Chrome is closed) + Mobile FCM Push
-    void (async () => {
+    const dispatchPush = async () => {
       try {
         await sendWebPushToUser(payload.userId, {
           title: payload.title,
@@ -53,7 +54,7 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
       }
 
       try {
-        await sendFcmToUser(payload.userId, {
+        return await sendFcmToUser(payload.userId, {
           title: payload.title,
           body: payload.body,
           category: String(saved.category || 'ORDER'),
@@ -66,9 +67,16 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
         });
       } catch (err) {
         console.warn('FCM background push warning:', err);
+        return { sent: 0, total: 0, firebaseConfigured: false, activeDeviceTokens: 0, reason: 'fcm_exception' };
       }
-    })();
+    };
 
+    if (payload.awaitPush) {
+      const fcmResult = await dispatchPush();
+      return { ...saved, fcmResult };
+    }
+
+    void dispatchPush();
     return saved;
   } catch (err) {
     console.error(`❌ [Notification] Failed for user:${payload.userId} (${payload.title}):`, err);

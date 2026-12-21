@@ -41,14 +41,20 @@ export const sendTestPush = asyncHandler(async (req: AuthRequest, res: Response)
     const userId = req.user?.userId;
     const { title, body } = req.body;
 
-    // Background Queue te job pathano hocche (Fast response)
-    await enqueueNotification({
+    const result: any = await enqueueNotification({
         userId: userId as string,
-        title: title || "Test BullMQ Notification",
-        body: body || "This job is processed in the background by Redis!",
+        title: title || "OshudWala Live Notification",
+        body: body || "Push alerts and backend notifications are operational.",
+        awaitPush: true,
     });
 
-    res.status(200).json(new ApiResponse(200, null, "Push notification job enqueued successfully"));
+    res.status(200).json(new ApiResponse(200, {
+        notificationId: result?.id || null,
+        firebaseConfigured: Boolean(result?.fcmResult?.firebaseConfigured),
+        activeDeviceTokens: Number(result?.fcmResult?.activeDeviceTokens || 0),
+        fcmSent: Number(result?.fcmResult?.sent || 0),
+        reason: result?.fcmResult?.reason || null,
+    }, "Push notification processed"));
 });
 
 // ---------------------------------------------------------------------------

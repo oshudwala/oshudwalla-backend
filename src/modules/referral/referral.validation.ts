@@ -13,6 +13,6 @@ export const applyReferralSchema = z.object({
 export const rewardReferralSchema = z.object({
     params: z.object({ id: z.string().uuid('Invalid referral id') }),
     body: z.object({
-        rewardCoins: z.coerce.number().int().min(1).max(50000).default(5000).optional(),
+        rewardCoins: z.coerce.number().int().min(1).max(50000).default(2500).optional(),
     }),
 });

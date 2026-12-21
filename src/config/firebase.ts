@@ -154,9 +154,13 @@ export const sendFcmPush = async (
         data: stringData,
         android: {
           priority: 'high',
+          ttl: 86400 * 1000,
           notification: {
             sound: 'default',
+            defaultSound: true,
             channelId: 'oshudwala_orders',
+            notificationPriority: 'PRIORITY_MAX',
+            visibility: 'PUBLIC',
             ...(tag ? { tag } : {}),
           },
         },
@@ -177,9 +181,12 @@ export const sendFcmPush = async (
       totalSent += response.successCount || 0;
 
       const deadTokensByReason: Record<string, string[]> = {};
+      const deliveryErrors: string[] = [];
       response.responses?.forEach((resItem, idx) => {
         if (!resItem.success) {
           const code = resItem.error?.code || 'unknown';
+          deliveryErrors.push(code);
+          console.warn('⚠️ FCM token delivery failed:', code, resItem.error?.message || '');
           if (INVALID_FCM_ERROR_CODES.has(code)) {
             if (!deadTokensByReason[code]) deadTokensByReason[code] = [];
             deadTokensByReason[code].push(batch[idx]);
@@ -220,8 +227,11 @@ export const sendFcmToUser = async (
     data?: Record<string, any>;
   }
 ) => {
-  if (!isFirebaseReady || !userId || !payload?.title || !payload?.body) {
-    return { sent: 0, total: 0 };
+  if (!isFirebaseReady) {
+    return { sent: 0, total: 0, firebaseConfigured: false, activeDeviceTokens: 0, reason: 'firebase_not_configured' };
+  }
+  if (!userId || !payload?.title || !payload?.body) {
+    return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: 0, reason: 'invalid_payload' };
   }
 
   try {
@@ -241,10 +251,10 @@ export const sendFcmToUser = async (
     ]);
 
     if (globalSetting && globalSetting.pushEnabled === false) {
-      return { sent: 0, total: 0 };
+      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'push_disabled_global' };
     }
     if (categoryPref && categoryPref.pushEnabled === false) {
-      return { sent: 0, total: 0 };
+      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'push_disabled_category' };
     }
     if (
       payload.priority !== 'URGENT' &&
@@ -255,20 +265,27 @@ export const sendFcmToUser = async (
         globalSetting.timezone
       )
     ) {
-      return { sent: 0, total: 0 };
+      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'quiet_hours' };
     }
 
     const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
-    if (tokens.length === 0) return { sent: 0, total: 0 };
+    if (tokens.length === 0) {
+      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: 0, reason: 'no_active_device_tokens' };
+    }
 
-    return await sendFcmPush(tokens, payload.title, payload.body, {
+    const res = await sendFcmPush(tokens, payload.title, payload.body, {
       ...(payload.data || {}),
       ...(payload.category ? { category: payload.category } : {}),
       ...(payload.eventType ? { eventType: payload.eventType } : {}),
     });
+    return {
+      ...res,
+      firebaseConfigured: true,
+      activeDeviceTokens: tokens.length,
+    };
   } catch (err: any) {
     console.warn('⚠️ FCM sendToUser warning:', err?.message || err);
-    return { sent: 0, total: 0 };
+    return { sent: 0, total: 0, firebaseConfigured: isFirebaseReady, activeDeviceTokens: 0, reason: err?.message || 'fcm_error' };
   }
 };
 

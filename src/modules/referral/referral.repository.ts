@@ -5,8 +5,8 @@ import { ApiError } from '../../utils/apiError';
 
 type Actor = { id: string; role: RoleName };
 
-export const REFERRER_REWARD_COINS = 5000;
-export const REFERRED_REWARD_COINS = 2000;
+export const REFERRER_REWARD_COINS = 2500;
+export const REFERRED_REWARD_COINS = 1500;
 export const MIN_REFERRAL_ORDER_PAISE = 49900; // Order must be strictly greater than Rs 499 (> 49900 paise)
 
 const NON_QUALIFYING_ORDER_STATUSES: OrderStatus[] = [
@@ -16,11 +16,16 @@ const NON_QUALIFYING_ORDER_STATUSES: OrderStatus[] = [
     'RETURNED',
 ];
 
+const normalizePhoneLast10 = (phone?: string | null): string => {
+    const digits = String(phone || '').replace(/[^0-9]/g, '');
+    return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
 const isUuid = (val: any): boolean =>
     typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
 
 /**
- * Shared atomic helper to credit referrer (5,000 coins) & referred user (2,000 coins)
+ * Shared atomic helper to credit referrer (2,500 coins) & referred user (1,500 coins)
  * and transition the Referral row from PENDING -> REWARDED idempotently.
  */
 const creditReferralRewardTx = async (
@@ -31,8 +36,35 @@ const creditReferralRewardTx = async (
     referredReward: number = REFERRED_REWARD_COINS
 ) => {
     if (!ref || ref.status !== 'PENDING') return null;
+    if (!ref.referrerId || !ref.referredUserId || ref.referrerId === ref.referredUserId) {
+        return null;
+    }
 
-    // Idempotency guard: avoid duplicate referral coin credits even under concurrency
+    // Ensure unique qualifyingOrderId won't collide across referrals
+    let safeOrderId = qualifyingOrderId || undefined;
+    if (safeOrderId) {
+        const alreadyLinked = await tx.referral.findFirst({
+            where: { qualifyingOrderId: safeOrderId, NOT: { id: ref.id } },
+            select: { id: true },
+        });
+        if (alreadyLinked) safeOrderId = undefined;
+    }
+
+    // Atomic status claim with row-level lock prevents double-rewarding under concurrent triggers
+    const claimed = await tx.referral.updateMany({
+        where: { id: ref.id, status: 'PENDING' },
+        data: {
+            status: 'REWARDED',
+            rewardCoins: referrerReward,
+            rewardedAt: new Date(),
+            ...(safeOrderId ? { qualifyingOrderId: safeOrderId } : {}),
+        },
+    });
+    if (!claimed || claimed.count === 0) {
+        return null;
+    }
+
+    // Idempotency guard: avoid duplicate referral coin credits even under edge conditions
     const existingRewardTx = await tx.coinTransaction.findFirst({
         where: {
             type: 'REFERRAL_REWARD',
@@ -45,7 +77,7 @@ const creditReferralRewardTx = async (
     let newPatientBalance = 0;
 
     if (!existingRewardTx) {
-        // 1. Credit Referrer (5,000 Oshud Coins = Rs 50)
+        // 1. Credit Referrer (2,500 Oshud Coins = Rs 25)
         const refAccount = await tx.coinAccount.upsert({
             where: { userId: ref.referrerId },
             create: { userId: ref.referrerId, balance: 0 },
@@ -67,7 +99,7 @@ const creditReferralRewardTx = async (
             },
         });
 
-        // 2. Credit Referred User (2,000 Oshud Coins = Rs 20)
+        // 2. Credit Referred User (1,500 Oshud Coins = Rs 15)
         const patientAccount = await tx.coinAccount.upsert({
             where: { userId: ref.referredUserId },
             create: { userId: ref.referredUserId, balance: 0 },
@@ -90,15 +122,7 @@ const creditReferralRewardTx = async (
         });
     }
 
-    const updated = await tx.referral.update({
-        where: { id: ref.id },
-        data: {
-            status: 'REWARDED',
-            rewardCoins: referrerReward,
-            rewardedAt: new Date(),
-            ...(qualifyingOrderId ? { qualifyingOrderId } : {}),
-        },
-    });
+    const updated = await tx.referral.findUnique({ where: { id: ref.id } });
 
     return {
         referral: updated,
@@ -236,15 +260,25 @@ export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
             throw new ApiError(400, 'Referral code cannot be blank');
         }
 
-        const referrer = await tx.user.findFirst({
-            where: {
-                OR: [
-                    { referralCode: { equals: cleanCode, mode: 'insensitive' } },
-                    ...(isUuid(cleanCode) ? [{ id: cleanCode }] : []),
-                ],
-            },
-            select: { id: true, status: true, referralCode: true, fullName: true },
-        });
+        const [referredUser, referrer] = await Promise.all([
+            tx.user.findUnique({
+                where: { id: referredUserId },
+                select: { id: true, phone: true, email: true, status: true },
+            }),
+            tx.user.findFirst({
+                where: {
+                    OR: [
+                        { referralCode: { equals: cleanCode, mode: 'insensitive' } },
+                        ...(isUuid(cleanCode) ? [{ id: cleanCode }] : []),
+                    ],
+                },
+                select: { id: true, status: true, referralCode: true, fullName: true, phone: true },
+            }),
+        ]);
+
+        if (!referredUser || referredUser.status !== 'ACTIVE') {
+            throw new ApiError(403, 'Account is not eligible for referrals');
+        }
 
         if (!referrer || referrer.status !== 'ACTIVE') {
             throw new ApiError(404, 'Invalid referral code or user does not exist');
@@ -254,9 +288,30 @@ export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
             throw new ApiError(400, 'You cannot refer yourself');
         }
 
+        const referredPhone = normalizePhoneLast10(referredUser.phone);
+        const referrerPhone = normalizePhoneLast10(referrer.phone);
+        if (referredPhone && referrerPhone && referredPhone === referrerPhone) {
+            throw new ApiError(400, 'Self-referral or duplicate phone referral is not allowed');
+        }
+
         const existing = await tx.referral.findUnique({ where: { referredUserId } });
         if (existing) {
             throw new ApiError(409, 'A referral code has already been applied for this account');
+        }
+
+        // Prevent mutual or multi-hop circular referral loops (e.g. A -> B and B -> A, or A -> B -> C -> A)
+        let cursorUserId: string | null = referrer.id;
+        const visited = new Set<string>([referredUserId]);
+        for (let depth = 0; depth < 25 && cursorUserId; depth += 1) {
+            if (visited.has(cursorUserId)) {
+                throw new ApiError(400, 'Mutual or circular referral loops are not allowed');
+            }
+            visited.add(cursorUserId);
+            const upstream = await tx.referral.findUnique({
+                where: { referredUserId: cursorUserId },
+                select: { referrerId: true },
+            });
+            cursorUserId = upstream?.referrerId || null;
         }
 
         // Only new users who have not placed a qualifying > Rs 499 order can apply
@@ -327,8 +382,8 @@ export const rewardReferralTx = (referralId: string, rewardCoins: number = REFER
 /**
  * Handles automatic rewarding when an order is placed or delivered:
  * 1. If the patient has a PENDING referral and this order is > Rs 499 (49900 paise):
- *    - Referrer receives 5,000 Oshud Coins (Rs 50)
- *    - Referred new patient receives 2,000 Oshud Coins (Rs 20)
+ *    - Referrer receives 2,500 Oshud Coins (Rs 25)
+ *    - Referred new patient receives 1,500 Oshud Coins (Rs 15)
  *    - Referral status marked REWARDED with qualifyingOrderId
  * 2. If order total/subtotal is >= Rs 299 (29900 paise):
  *    - Patient receives 500 Oshud Coins bonus
