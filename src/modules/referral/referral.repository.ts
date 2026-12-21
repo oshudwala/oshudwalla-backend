@@ -307,7 +307,7 @@ export const applyReferralTx = (referredUserId: string, codeOrId: string) =>
                 throw new ApiError(400, 'Mutual or circular referral loops are not allowed');
             }
             visited.add(cursorUserId);
-            const upstream = await tx.referral.findUnique({
+            const upstream: { referrerId: string | null } | null = await tx.referral.findUnique({
                 where: { referredUserId: cursorUserId },
                 select: { referrerId: true },
             });
