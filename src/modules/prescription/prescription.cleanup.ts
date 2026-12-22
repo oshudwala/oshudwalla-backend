@@ -12,7 +12,7 @@ export const prescriptionCleanupQueue = null;
 
 let lastPurgeAt = 0;
 let activePurgePromise: Promise<void> | null = null;
-const PURGE_THROTTLE_MS = 60 * 1000; // At most once per minute from request paths
+const PURGE_THROTTLE_MS = 15 * 60 * 1000; // At most once every 15 minutes from request paths // At most once per minute from request paths
 
 /**
  * Storage retention policy:
@@ -99,6 +99,7 @@ export const purgeExpiredPrescriptions = async (force = false): Promise<void> =>
                         },
                     ],
                 },
+                take: 50,
                 select: {
                     id: true,
                     files: { select: { storageKey: true } },
@@ -151,11 +152,16 @@ export const startPrescriptionRetentionScheduler = () => {
     if (cleanupIntervalStarted || process.env.NODE_ENV === 'test') return;
     cleanupIntervalStarted = true;
 
-    void purgeExpiredPrescriptions(true);
+    const initialTimer = setTimeout(() => {
+        void purgeExpiredPrescriptions(true);
+    }, 30 * 1000); // Let server finish boot/health-check first
+    if (typeof initialTimer.unref === 'function') {
+        initialTimer.unref();
+    }
 
     const timer = setInterval(() => {
         void purgeExpiredPrescriptions(true);
-    }, 15 * 60 * 1000); // 15-minute retention sweep
+    }, 60 * 60 * 1000); // 1-hour lightweight retention sweep
 
     if (typeof timer.unref === 'function') {
         timer.unref();

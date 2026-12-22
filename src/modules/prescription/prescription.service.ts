@@ -127,12 +127,12 @@ export const submitPrescription = async (body: any, actor: Actor) => {
 };
 
 export const getMyPrescriptions = async (patientId: string) => {
-    await purgeExpiredPrescriptions();
+    void purgeExpiredPrescriptions();
     return await repo.listPatientPrescriptions(patientId);
 };
 
 export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor) => {
-    await purgeExpiredPrescriptions();
+    void purgeExpiredPrescriptions();
     // Any active pharmacy can view prescriptions assigned to it
     if (actor.role !== 'SUPER_ADMIN') {
         const link = await repo.findActiveOwnerLink(actor.id, pharmacyId);
@@ -142,7 +142,7 @@ export const getPharmacyPrescriptions = async (pharmacyId: string, actor: Actor)
 };
 
 export const getPharmacyPrescriptionsForCurrentUser = async (actor: Actor) => {
-    await purgeExpiredPrescriptions();
+    void purgeExpiredPrescriptions();
 
     if (actor.role === 'SUPER_ADMIN') {
         return await repo.listAllPrescriptions();
