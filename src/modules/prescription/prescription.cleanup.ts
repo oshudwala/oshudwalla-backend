@@ -1,9 +1,11 @@
 import { prisma } from '../../config/prisma';
 import { deleteCloudinaryImage } from '../../utils/cloudinary.util';
 
-export const PRESCRIPTION_CLEANUP_DELAY_MS = 48 * 60 * 60 * 1000; // 48 hours (Cloudinary temp asset window)
-export const REJECTED_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
-export const APPROVED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const ACCEPTED_RETENTION_MS = 3 * 24 * 60 * 60 * 1000; // 3 days for pharmacy-accepted items
+export const APPROVED_RETENTION_MS = ACCEPTED_RETENTION_MS;
+export const PRESCRIPTION_CLEANUP_DELAY_MS = ACCEPTED_RETENTION_MS;
+export const CANCELLED_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours (1 day) for cancelled/rejected items
+export const REJECTED_RETENTION_MS = CANCELLED_RETENTION_MS;
 
 // Zero-Redis cleanup scheduler (BullMQ removed to protect Upstash Redis quota)
 export const prescriptionCleanupQueue = null;
@@ -13,8 +15,9 @@ let activePurgePromise: Promise<void> | null = null;
 const PURGE_THROTTLE_MS = 60 * 1000; // At most once per minute from request paths
 
 /**
- * Deletes rejected prescriptions older than 24 hours and approved (VERIFIED)
- * prescriptions older than 7 days, along with their Cloudinary files.
+ * Storage retention policy:
+ * - Pharmacy-accepted (VERIFIED or accepted order) prescriptions: cleared after 3 days (72h)
+ * - Cancelled / Rejected prescriptions (or cancelled/rejected orders): deleted after 24 hours (1 day)
  * Linked Order rows are detached (prescriptionId = null) so invoices & ledgers stay intact.
  */
 export const purgeExpiredPrescriptions = async (force = false): Promise<void> => {
@@ -30,25 +33,69 @@ export const purgeExpiredPrescriptions = async (force = false): Promise<void> =>
 
     activePurgePromise = (async () => {
         try {
-            const rejectedCutoff = new Date(Date.now() - REJECTED_RETENTION_MS);
-            const approvedCutoff = new Date(Date.now() - APPROVED_RETENTION_MS);
+            const nowDate = new Date(now);
+            const cancelledCutoff = new Date(now - CANCELLED_RETENTION_MS);
+            const acceptedCutoff = new Date(now - ACCEPTED_RETENTION_MS);
 
             const expiredRows = await prisma.prescription.findMany({
                 where: {
                     OR: [
+                        // 1. Rejected or Cancelled prescriptions -> delete after 24 hours
                         {
-                            status: 'REJECTED',
+                            status: { in: ['REJECTED', 'CANCELLED'] },
                             OR: [
-                                { expiresAt: { lte: new Date() } },
-                                { expiresAt: null, updatedAt: { lt: rejectedCutoff } },
+                                { expiresAt: { lte: nowDate } },
+                                { expiresAt: null, updatedAt: { lt: cancelledCutoff } },
                             ],
                         },
+                        // 2. Pharmacy-accepted (VERIFIED) prescriptions -> clear after 3 days
                         {
                             status: 'VERIFIED',
                             OR: [
-                                { verifiedAt: { lt: approvedCutoff } },
-                                { verifiedAt: null, updatedAt: { lt: approvedCutoff } },
+                                { expiresAt: { lte: nowDate } },
+                                { expiresAt: null, verifiedAt: { lt: acceptedCutoff } },
+                                { expiresAt: null, verifiedAt: null, updatedAt: { lt: acceptedCutoff } },
                             ],
+                        },
+                        // 3. Prescriptions linked only to Cancelled/Rejected orders -> delete after 24 hours
+                        {
+                            orders: {
+                                some: {
+                                    status: { in: ['CANCELLED', 'REJECTED'] },
+                                    OR: [
+                                        { cancelledAt: { lt: cancelledCutoff } },
+                                        { cancelledAt: null, updatedAt: { lt: cancelledCutoff } },
+                                    ],
+                                },
+                                none: {
+                                    status: { notIn: ['CANCELLED', 'REJECTED'] },
+                                },
+                            },
+                        },
+                        // 4. Prescriptions linked to Pharmacy-accepted/fulfilled orders -> clear after 3 days
+                        {
+                            orders: {
+                                some: {
+                                    status: {
+                                        in: [
+                                            'ACCEPTED',
+                                            'PREPARING',
+                                            'READY_FOR_PICKUP',
+                                            'RIDER_ASSIGNED',
+                                            'PICKED_UP',
+                                            'SHIPPED',
+                                            'DELIVERED',
+                                        ],
+                                    },
+                                    OR: [
+                                        { acceptedAt: { lt: acceptedCutoff } },
+                                        { acceptedAt: null, updatedAt: { lt: acceptedCutoff } },
+                                    ],
+                                },
+                                none: {
+                                    placedAt: { gte: acceptedCutoff },
+                                },
+                            },
                         },
                     ],
                 },
@@ -74,7 +121,9 @@ export const purgeExpiredPrescriptions = async (force = false): Promise<void> =>
                 );
             }
 
-            console.log(`[PrescriptionRetention] Auto-deleted ${expiredIds.length} expired prescription(s) and ${storageKeys.length} file(s)`);
+            console.log(
+                `[PrescriptionRetention] Auto-cleared ${expiredIds.length} expired prescription(s) and ${storageKeys.length} Cloudinary file(s)`
+            );
             await prisma.$transaction(async (tx) => {
                 await tx.order.updateMany({
                     where: { prescriptionId: { in: expiredIds } },
@@ -113,23 +162,10 @@ export const startPrescriptionRetentionScheduler = () => {
     }
 };
 
+// Retained as a no-op export so callers stay compatible; DB-backed scheduler above handles exact 3d/24h cleanup reliably
 export const schedulePrescriptionImageCleanup = async (
     _prescriptionId: string,
-    storageKeys: string[]
+    _storageKeys: string[]
 ) => {
-    if (!storageKeys || storageKeys.length === 0 || process.env.NODE_ENV === 'test') return;
-
-    const timer = setTimeout(async () => {
-        for (const key of storageKeys) {
-            try {
-                await deleteCloudinaryImage(key);
-            } catch (err) {
-                console.warn('Prescription image cleanup warning:', (err as any)?.message || err);
-            }
-        }
-    }, PRESCRIPTION_CLEANUP_DELAY_MS);
-
-    if (typeof timer.unref === 'function') {
-        timer.unref();
-    }
+    return;
 };

@@ -201,10 +201,15 @@ export const reviewPrescriptionTx = (
                 where: { id: prescription.id },
                 data: {
                     status,
-                    rejectionReason: status === 'REJECTED' ? rejectionReason : null,
+                    rejectionReason: status === 'REJECTED' || status === 'CANCELLED' ? rejectionReason : null,
                     verifiedById: actor.id,
                     verifiedAt: status === 'VERIFIED' ? new Date() : null,
-                    expiresAt: status === 'REJECTED' ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null,
+                    expiresAt:
+                        status === 'VERIFIED'
+                            ? new Date(Date.now() + 3 * 24 * 60 * 60 * 1000)
+                            : status === 'REJECTED' || status === 'CANCELLED'
+                              ? new Date(Date.now() + 24 * 60 * 60 * 1000)
+                              : null,
                 },
                 include: { files: true },
             });
