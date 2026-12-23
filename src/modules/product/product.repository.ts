@@ -9,7 +9,7 @@ export const findById = (id: string) =>
 export const findCategoryById = (id: string) => prisma.category.findUnique({ where: { id } });
 
 export const list = async (where: Prisma.ProductWhereInput, page: number, limit: number) => {
-    const [items, total] = await prisma.$transaction([
+    const [items, total] = await Promise.all([
         prisma.product.findMany({
             where,
             orderBy: { name: 'asc' },
