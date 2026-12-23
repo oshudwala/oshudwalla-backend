@@ -2,7 +2,7 @@ import bcrypt from 'bcrypt';
 import { ApiError } from '../../utils/apiError';
 import { generateAccessToken, generateRefreshTokenString, hashToken } from '../../utils/jwt.util';
 import * as authRepo from './auth.repository';
-import { assertAccountActive } from '../../utils/accountStatus';
+import { assertAccountActive, evaluateAndCacheAccountStatus } from '../../utils/accountStatus';
 import { RoleName } from '@prisma/client';
 import { redisConnection } from '../../config/redis';
 import { generateNumericOtp, hashOtp, sendApitxtOtp } from '../../utils/apitxt.util';
@@ -48,30 +48,44 @@ export const registerUser = async (data: any, userAgent?: string, ipAddress?: st
 };
 
 export const loginUser = async (identifier: string, password: string, userAgent?: string, ipAddress?: string) => {
-    const user = await authRepo.findUserByPhoneOrEmail(identifier, identifier);
+    // Query 1: Single query fetches credentials + status + facility flags + profile
+    const user = await authRepo.findUserForLogin(identifier);
 
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
         throw new ApiError(401, 'Invalid credentials');
     }
 
-    await assertAccountActive(user.id);
-
-    const session = await authRepo.createNewSession({ userId: user.id, userAgent, ipAddress });
+    // 0 DB queries: evaluate active status & warm 30s RAM cache for subsequent dashboard calls
+    const accountCtx = evaluateAndCacheAccountStatus(user.id, user);
 
     const accessToken = generateAccessToken(user.id, user.role.name);
     const refreshTokenString = generateRefreshTokenString();
 
-    await authRepo.saveRefreshToken({
-        sessionId: session.id,
+    // Query 2: Single nested insert creates Session + RefreshToken together
+    const session = await authRepo.createSessionWithRefreshToken({
+        userId: user.id,
+        userAgent,
+        ipAddress,
         tokenHash: hashToken(refreshTokenString),
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
 
     return {
-        user: { id: user.id, fullName: user.fullName, role: user.role.name },
+        user: {
+            id: user.id,
+            fullName: user.fullName,
+            email: user.email,
+            phone: user.phone,
+            role: user.role.name,
+            hasClinicAccess: accountCtx.hasClinicAccess,
+            hasPharmacyAccess: accountCtx.hasPharmacyAccess,
+            hasClinicService: accountCtx.hasClinicAccess,
+            hasMedicineService: accountCtx.hasPharmacyAccess,
+            patientProfile: (user as any).patientProfile ?? null,
+        },
         accessToken,
         refreshToken: refreshTokenString,
-        sessionId: session.id
+        sessionId: session.id,
     };
 };
 
