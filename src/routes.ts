@@ -41,7 +41,7 @@ router.use('/specializations', publicReadCache('specializations', 120000), speci
 router.use('/doctors', doctorRoutes);
 router.use('/pharmacies', pharmacyRoutes);
 router.use('/locations', publicReadCache('locations', 120000), locationRoutes);
-router.use('/schedules', scheduleRoutes);
+router.use('/schedules', invalidateCacheOnWrite(['doctors', 'pharmacies']), scheduleRoutes);
 router.use('/appointments', appointmentRoutes);
 router.use('/categories', publicReadCache('categories', 120000), categoryRoutes);
 router.use('/products', publicReadCache('products', 60000), productRoutes);
