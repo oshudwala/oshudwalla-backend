@@ -80,6 +80,7 @@ export const createSchedule = async (body: any, actor: Actor) => {
             endMinute: body.endMinute,
             slotDurationMinutes: body.slotDurationMinutes,
             slotCapacity: body.slotCapacity ?? DEFAULT_SLOT_CAPACITY,
+            consultationFeePaise: body.consultationFeePaise != null ? Number(body.consultationFeePaise) : null,
             validFrom,
             validTo,
             isActive: true,
@@ -172,6 +173,7 @@ export const generateSlots = async (body: any, actor: Actor) => {
                     startMinute: m,
                     endMinute: m + base.slotDurationMinutes,
                     capacity: resolveEffectiveScheduleCapacity(base),
+                    consultationFeePaise: base.consultationFeePaise ?? null,
                     bookedCount: 0,
                     status: 'OPEN',
                 });
@@ -187,6 +189,7 @@ export const generateSlots = async (body: any, actor: Actor) => {
                     startMinute: m,
                     endMinute: m + s.slotDurationMinutes,
                     capacity: resolveEffectiveScheduleCapacity(s),
+                    consultationFeePaise: s.consultationFeePaise ?? null,
                     bookedCount: 0,
                     status: 'OPEN',
                 });
@@ -239,6 +242,7 @@ export const fetchSlots = async (pharmacyDoctorId: string, query: any) => {
                             startMinute: m,
                             endMinute: m + s.slotDurationMinutes,
                             capacity: resolveEffectiveScheduleCapacity(s),
+                            consultationFeePaise: s.consultationFeePaise ?? null,
                             bookedCount: 0,
                             status: 'OPEN' as SlotStatus,
                         });

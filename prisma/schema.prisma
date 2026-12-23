@@ -741,6 +741,7 @@ model DoctorSchedule {
   endMinute           Int
   slotDurationMinutes Int
   slotCapacity        Int            @default(25)
+  consultationFeePaise Int?
   validFrom           DateTime       @db.Date
   validTo             DateTime?      @db.Date
   isActive            Boolean        @default(true)
@@ -771,6 +772,7 @@ model AppointmentSlot {
   startMinute      Int
   endMinute        Int
   capacity         Int
+  consultationFeePaise Int?
   bookedCount      Int            @default(0)
   status           SlotStatus     @default(OPEN)
   appointments     Appointment[]

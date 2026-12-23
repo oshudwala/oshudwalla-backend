@@ -121,7 +121,16 @@ export const bookAppointmentTx = (
                         appointmentDate: targetDate,
                         tokenNumber: qd.lastTokenIssued,
                         status: 'BOOKED',
-                        feePaise: pdc.consultationFeePaise,
+                        feePaise: (() => {
+                            const reqStart = body.startMinute != null ? Number(body.startMinute) : null;
+                            const chosenSched =
+                                (reqStart != null
+                                    ? matched.find((s) => reqStart >= Number(s.startMinute) && reqStart < Number(s.endMinute))
+                                    : null) || matched[0];
+                            return chosenSched?.consultationFeePaise != null
+                                ? Number(chosenSched.consultationFeePaise)
+                                : pdc.consultationFeePaise;
+                        })(),
                         reason,
                         idempotencyKey,
                     },
@@ -144,8 +153,8 @@ export const bookAppointmentTx = (
 
             // Lock the slot row to prevent concurrent overbooking
             const lockedSlots = await tx.$queryRaw<
-                Array<{ id: string; pharmacyDoctorId: string; slotDate: Date; startMinute: number; endMinute: number; capacity: number; bookedCount: number; status: string }>
-            >`SELECT id, "pharmacyDoctorId", "slotDate", "startMinute", "endMinute", capacity, "bookedCount", status FROM appointment_slots WHERE id = ${slotId}::uuid FOR UPDATE`;
+                Array<{ id: string; pharmacyDoctorId: string; slotDate: Date; startMinute: number; endMinute: number; capacity: number; bookedCount: number; status: string; consultationFeePaise?: number | null; }>
+            >`SELECT id, "pharmacyDoctorId", "consultationFeePaise", "slotDate", "startMinute", "endMinute", capacity, "bookedCount", status FROM appointment_slots WHERE id = ${slotId}::uuid FOR UPDATE`;
 
             const slot = lockedSlots[0];
             if (!slot) throw new ApiError(404, 'Appointment slot not found');
@@ -218,7 +227,7 @@ export const bookAppointmentTx = (
                     appointmentDate: slot.slotDate,
                     tokenNumber: queueDay.lastTokenIssued,
                     status: 'BOOKED',
-                    feePaise: pd.consultationFeePaise,
+                    feePaise: slot.consultationFeePaise != null ? Number(slot.consultationFeePaise) : pd.consultationFeePaise,
                     reason,
                     idempotencyKey,
                 },

@@ -496,7 +496,7 @@ export const fetchMyAppointments = async (patientId: string) => {
         const clinicAddress = [pharm?.line1, pharm?.line2, pharm?.city, pharm?.state, pharm?.pincode]
             .filter(Boolean)
             .join(', ');
-        const feePaise = a.pharmacyDoctor?.consultationFeePaise ?? 0;
+        const feePaise = a.feePaise != null ? Number(a.feePaise) : (a.pharmacyDoctor?.consultationFeePaise ?? 0);
 
         const apptMeta = visitMeta?.apptDetailsMap?.[a.id] || {};
         const userMeta = visitMeta?.userDetailsMap?.[a.patientId] || {};

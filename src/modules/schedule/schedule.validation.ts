@@ -13,6 +13,7 @@ export const createScheduleSchema = z.object({
         endMinute: z.number().int().min(1).max(1440),
         slotDurationMinutes: z.number().int().min(5).max(240),
         slotCapacity: z.number().int().min(1).max(200).default(25),
+        consultationFeePaise: z.number().int().min(0).max(10000000).optional().nullable(),
         validFrom: isoDate,
         validTo: isoDate.optional().nullable(),
     })
