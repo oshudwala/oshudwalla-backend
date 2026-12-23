@@ -6,8 +6,8 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-const CACHE_TTL_MS = 15_000;
-const MAX_CACHE_ENTRIES = 250;
+const CACHE_TTL_MS = 45_000;
+const MAX_CACHE_ENTRIES = 300;
 const cache = new Map<string, CacheEntry>();
 
 const CACHEABLE_PREFIXES = [
@@ -48,6 +48,32 @@ export const clearPublicReadCache = () => {
   cache.clear();
 };
 
+const PUBLIC_DOMAIN_ROOTS = [
+  '/api/v1/doctors',
+  '/api/v1/pharmacies',
+  '/api/v1/products',
+  '/api/v1/categories',
+  '/api/v1/promotions',
+  '/api/v1/locations',
+  '/api/v1/announcements',
+  '/api/v1/coupons',
+];
+
+const invalidatePublicCacheForMutation = (reqUrl: string) => {
+  const path = (reqUrl || '').split('?')[0];
+  if (path.startsWith('/api/v1/admin') || path.startsWith('/api/v1/schedules')) {
+    cache.clear();
+    return;
+  }
+  const matchedRoot = PUBLIC_DOMAIN_ROOTS.find((r) => path.startsWith(r));
+  if (!matchedRoot) return;
+  for (const key of cache.keys()) {
+    if (key.startsWith(matchedRoot)) {
+      cache.delete(key);
+    }
+  }
+};
+
 export const publicReadCacheMiddleware = (
   req: Request,
   res: Response,
@@ -55,7 +81,7 @@ export const publicReadCacheMiddleware = (
 ) => {
   if (req.method !== 'GET') {
     if (req.method !== 'OPTIONS' && req.method !== 'HEAD') {
-      cache.clear();
+      invalidatePublicCacheForMutation(req.originalUrl || req.url || '');
     }
     return next();
   }
