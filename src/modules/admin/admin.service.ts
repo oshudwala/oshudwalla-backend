@@ -1,3 +1,4 @@
+import { invalidateAccountStatusCache } from '../../utils/accountStatus';
 import bcrypt from 'bcrypt';
 import { ApiError } from '../../utils/apiError';
 import * as adminRepo from './admin.repository';
@@ -10,6 +11,7 @@ export const fetchAllUsers = async (page: number = 1, limit: number = 10) => {
 };
 
 const syncFacilitySuspensionForUser = async (userId: string, status?: UserStatus) => {
+    invalidateAccountStatusCache(userId);
     if (!status) return;
     const isBlocked = status === 'SUSPENDED' || status === 'DEACTIVATED';
     if (isBlocked) {
@@ -49,6 +51,7 @@ const syncFacilitySuspensionForUser = async (userId: string, status?: UserStatus
             }).catch(() => {});
             if (isBlocked) {
                 await prisma.session.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
+                invalidateAccountStatusCache();
             }
         }
     }
@@ -204,6 +207,7 @@ export const changeUserPassword = async (
     });
 
     // Force re-login on old devices when resetting another user's password
+    invalidateAccountStatusCache(user.id);
     if (!adminUserId || adminUserId !== user.id) {
         await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
     }
