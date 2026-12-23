@@ -62,18 +62,27 @@ export const bookAppointmentTx = (
                 }
                 const targetDate = new Date(`${rawDate}T00:00:00.000Z`);
 
-                const pdc = await tx.pharmacyDoctor.findUnique({
-                    where: { id: body.pharmacyDoctorId },
-                    include: { pharmacy: { select: { status: true } } },
-                });
+                const [pdc, activeSchedules, existingActiveCount] = await Promise.all([
+                    tx.pharmacyDoctor.findUnique({
+                        where: { id: body.pharmacyDoctorId },
+                        include: { pharmacy: { select: { status: true } } },
+                    }),
+                    tx.doctorSchedule.findMany({
+                        where: { pharmacyDoctorId: body.pharmacyDoctorId, isActive: true },
+                    }),
+                    tx.appointment.count({
+                        where: {
+                            pharmacyDoctorId: body.pharmacyDoctorId,
+                            appointmentDate: targetDate,
+                            status: { not: 'CANCELLED' },
+                        },
+                    }),
+                ]);
                 if (!pdc || !pdc.isActive || pdc.pharmacy.status !== 'ACTIVE') {
                     throw new ApiError(400, 'Doctor or pharmacy is not active');
                 }
 
                 // Enforce assigned capacity (or default 25 when no schedules/slots are assigned)
-                const activeSchedules = await tx.doctorSchedule.findMany({
-                    where: { pharmacyDoctorId: pdc.id, isActive: true },
-                });
                 const key = targetDate.toISOString().slice(0, 10);
                 const dow = targetDate.getUTCDay();
                 const wom = Math.ceil(targetDate.getUTCDate() / 7);
@@ -90,13 +99,6 @@ export const bookAppointmentTx = (
                     }, 0);
                     if (computedCap > 0) maxDayCapacity = computedCap;
                 }
-                const existingActiveCount = await tx.appointment.count({
-                    where: {
-                        pharmacyDoctorId: pdc.id,
-                        appointmentDate: targetDate,
-                        status: { not: 'CANCELLED' },
-                    },
-                });
                 if (existingActiveCount >= maxDayCapacity) {
                     throw new ApiError(409, 'All assigned slots for this doctor on the selected date are full.');
                 }

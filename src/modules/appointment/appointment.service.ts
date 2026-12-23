@@ -227,12 +227,28 @@ export const bookAppointment = async (body: any, actor: Actor) => {
             });
             checkPdId = slotRow?.pharmacyDoctorId || null;
         }
+        let preloadedScheduleCount: number | null = null;
+        if (!body.slotId) {
+            const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
+            if (!body.pharmacyDoctorId || !dateIso) throw new ApiError(400, 'pharmacyDoctorId and date are required');
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new ApiError(400, 'Date must be YYYY-MM-DD');
+            if (dateIso < todayIstIso()) throw new ApiError(400, 'Cannot book an appointment for a past date');
+        }
+
         if (checkPdId) {
-            const pdRow = await prisma.pharmacyDoctor.findUnique({
-                where: { id: checkPdId },
-                select: { id: true, doctorId: true, doctor: { select: { userId: true } } },
-            });
-            const dutySetting = await prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } });
+            const [pdRow, dutySetting, schedCount] = await Promise.all([
+                prisma.pharmacyDoctor.findUnique({
+                    where: { id: checkPdId },
+                    select: { id: true, doctorId: true, doctor: { select: { userId: true } } },
+                }),
+                prisma.platformSetting.findUnique({ where: { key: 'doctor_duty_statuses' } }),
+                !body.slotId && body.pharmacyDoctorId
+                    ? prisma.doctorSchedule.count({
+                          where: { pharmacyDoctorId: body.pharmacyDoctorId, isActive: true },
+                      })
+                    : Promise.resolve(null),
+            ]);
+            preloadedScheduleCount = schedCount;
             const dutyMap = (dutySetting?.value && typeof dutySetting.value === 'object' ? dutySetting.value : {}) as Record<string, any>;
             const globalEntry =
                 (pdRow?.doctorId && dutyMap[pdRow.doctorId]?.scope === 'GLOBAL' ? dutyMap[pdRow.doctorId] : null) ||
@@ -245,17 +261,18 @@ export const bookAppointment = async (body: any, actor: Actor) => {
                 throw new ApiError(400, 'This doctor is currently unavailable at this clinic. Booking will reopen once this clinic marks the doctor as Available.');
             }
         }
-    }
-    if (!body.slotId) {
-        const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
-        if (!body.pharmacyDoctorId || !dateIso) throw new ApiError(400, 'pharmacyDoctorId and date are required');
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new ApiError(400, 'Date must be YYYY-MM-DD');
-        if (dateIso < todayIstIso()) throw new ApiError(400, 'Cannot book an appointment for a past date');
-        const scheduleCount = await prisma.doctorSchedule.count({
-            where: { pharmacyDoctorId: body.pharmacyDoctorId, isActive: true },
-        });
-        if (scheduleCount > 0) {
-            await assertValidConsultationDate(body.pharmacyDoctorId, dateIso);
+
+        if (!body.slotId) {
+            const dateIso = String(body.date || body.slotDate || '').slice(0, 10);
+            const scheduleCount =
+                preloadedScheduleCount !== null
+                    ? preloadedScheduleCount
+                    : await prisma.doctorSchedule.count({
+                          where: { pharmacyDoctorId: body.pharmacyDoctorId, isActive: true },
+                      });
+            if (scheduleCount > 0) {
+                await assertValidConsultationDate(body.pharmacyDoctorId, dateIso);
+            }
         }
     }
     const created: any = await repo.bookAppointmentTx(actor.id, body, actor);
@@ -271,84 +288,97 @@ export const bookAppointment = async (body: any, actor: Actor) => {
         visitNotes: body.visitNotes ?? body.notes,
     });
 
-    // Notify patient with their assigned queue token
-    await safeNotify(actor.id, {
-        eventType: 'APPOINTMENT_BOOKED',
-        title: `Appointment Confirmed — Token #${created.tokenNumber}`,
-        body: `Your appointment is booked for ${new Date(created.appointmentDate).toISOString().slice(0, 10)}. Your queue token is #${created.tokenNumber}.`,
-        priority: 'NORMAL',
-        data: {
-            link: '/appointments/my-appointments',
-            appointmentId: created.id,
-            tokenNumber: created.tokenNumber,
-            pharmacyDoctorId: created.pharmacyDoctorId,
-        },
-    });
+    // Emit live socket update immediately so queue boards refresh at once
+    emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
 
-    // Notify Clinic/Pharmacy staff (owner/receptionists) & Doctor in real time
-    try {
-        const pdInfo = await prisma.pharmacyDoctor.findUnique({
-            where: { id: created.pharmacyDoctorId },
-            include: {
-                doctor: { select: { fullName: true, userId: true } },
-                pharmacy: {
-                    select: {
-                        name: true,
-                        staff: { where: { isActive: true }, select: { userId: true } },
-                    },
-                },
-            },
-        });
-        const staffUserIds = new Set<string>();
-        pdInfo?.pharmacy?.staff?.forEach((st) => {
-            if (st.userId && st.userId !== created.patientId) staffUserIds.add(st.userId);
-        });
-        if (pdInfo?.doctor?.userId && pdInfo.doctor.userId !== created.patientId) {
-            staffUserIds.add(pdInfo.doctor.userId);
-        }
-        const docName = pdInfo?.doctor?.fullName || "Doctor";
-        const doctorUserId = pdInfo?.doctor?.userId;
-        for (const uid of staffUserIds) {
-            await safeNotify(uid, {
-                eventType: 'NEW_APPOINTMENT_BOOKED',
-                title: `New Booking — Token #${created.tokenNumber}`,
-                body: `New patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
-                priority: 'HIGH',
+    // Dispatch all booking notifications in parallel in the background (non-blocking for fast confirmation)
+    void (async () => {
+        try {
+            const patientNotifyPromise = safeNotify(actor.id, {
+                eventType: 'APPOINTMENT_BOOKED',
+                title: `Appointment Confirmed — Token #${created.tokenNumber}`,
+                body: `Your appointment is booked for ${new Date(created.appointmentDate).toISOString().slice(0, 10)}. Your queue token is #${created.tokenNumber}.`,
+                priority: 'NORMAL',
                 data: {
-                    link: uid === doctorUserId ? '/doctor/appointments' : '/pharmacy',
+                    link: '/appointments/my-appointments',
                     appointmentId: created.id,
-                    pharmacyDoctorId: created.pharmacyDoctorId,
                     tokenNumber: created.tokenNumber,
+                    pharmacyDoctorId: created.pharmacyDoctorId,
                 },
             });
-        }
 
-        // Also notify active SUPER_ADMIN users
-        const admins = await prisma.user.findMany({
-            where: { status: 'ACTIVE', role: { name: 'SUPER_ADMIN' } },
-            select: { id: true },
-        });
-        for (const admin of admins) {
-            if (admin.id !== created.patientId && !staffUserIds.has(admin.id)) {
-                await safeNotify(admin.id, {
-                    eventType: 'NEW_APPOINTMENT_BOOKED',
-                    title: `New Booking — Token #${created.tokenNumber}`,
-                    body: `Patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
-                    priority: 'HIGH',
-                    data: {
-                        link: '/admin/appointments',
-                        appointmentId: created.id,
-                        pharmacyDoctorId: created.pharmacyDoctorId,
-                        tokenNumber: created.tokenNumber,
+            const [pdInfo, admins] = await Promise.all([
+                prisma.pharmacyDoctor.findUnique({
+                    where: { id: created.pharmacyDoctorId },
+                    include: {
+                        doctor: { select: { fullName: true, userId: true } },
+                        pharmacy: {
+                            select: {
+                                name: true,
+                                staff: { where: { isActive: true }, select: { userId: true } },
+                            },
+                        },
                     },
-                });
-            }
-        }
-    } catch (e) {
-        console.warn("[Clinic Booking Notify Warning]:", (e as any)?.message || e);
-    }
+                }),
+                prisma.user.findMany({
+                    where: { status: 'ACTIVE', role: { name: 'SUPER_ADMIN' } },
+                    select: { id: true },
+                }),
+            ]);
 
-    emitQueueUpdate(created.pharmacyDoctorId, created.appointmentDate, 'BOOKED', { tokenNumber: created.tokenNumber });
+            const staffUserIds = new Set<string>();
+            pdInfo?.pharmacy?.staff?.forEach((st) => {
+                if (st.userId && st.userId !== created.patientId) staffUserIds.add(st.userId);
+            });
+            if (pdInfo?.doctor?.userId && pdInfo.doctor.userId !== created.patientId) {
+                staffUserIds.add(pdInfo.doctor.userId);
+            }
+            const docName = pdInfo?.doctor?.fullName || "Doctor";
+            const doctorUserId = pdInfo?.doctor?.userId;
+
+            const notifyTasks: Promise<any>[] = [patientNotifyPromise];
+
+            for (const uid of staffUserIds) {
+                notifyTasks.push(
+                    safeNotify(uid, {
+                        eventType: 'NEW_APPOINTMENT_BOOKED',
+                        title: `New Booking — Token #${created.tokenNumber}`,
+                        body: `New patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
+                        priority: 'HIGH',
+                        data: {
+                            link: uid === doctorUserId ? '/doctor/appointments' : '/pharmacy',
+                            appointmentId: created.id,
+                            pharmacyDoctorId: created.pharmacyDoctorId,
+                            tokenNumber: created.tokenNumber,
+                        },
+                    })
+                );
+            }
+
+            for (const admin of admins) {
+                if (admin.id !== created.patientId && !staffUserIds.has(admin.id)) {
+                    notifyTasks.push(
+                        safeNotify(admin.id, {
+                            eventType: 'NEW_APPOINTMENT_BOOKED',
+                            title: `New Booking — Token #${created.tokenNumber}`,
+                            body: `Patient booked Token #${created.tokenNumber} for Dr. ${docName}.`,
+                            priority: 'HIGH',
+                            data: {
+                                link: '/admin/appointments',
+                                appointmentId: created.id,
+                                pharmacyDoctorId: created.pharmacyDoctorId,
+                                tokenNumber: created.tokenNumber,
+                            },
+                        })
+                    );
+                }
+            }
+
+            await Promise.allSettled(notifyTasks);
+        } catch (e) {
+            console.warn("[Clinic Booking Notify Warning]:", (e as any)?.message || e);
+        }
+    })();
     return {
         ...created,
         ...savedDetails,
