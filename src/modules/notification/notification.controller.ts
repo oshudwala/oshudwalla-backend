@@ -45,14 +45,21 @@ export const sendTestPush = asyncHandler(async (req: AuthRequest, res: Response)
         userId: userId as string,
         title: title || "OshudWala Live Notification",
         body: body || "Push alerts and backend notifications are operational.",
+        category: 'SYSTEM',
+        eventType: 'TEST_PUSH',
+        priority: 'URGENT',
+        data: { link: '/inbox-notifications', source: 'test_push' },
         awaitPush: true,
     });
 
     res.status(200).json(new ApiResponse(200, {
         notificationId: result?.id || null,
         firebaseConfigured: Boolean(result?.fcmResult?.firebaseConfigured),
+        firebaseProjectId: result?.fcmResult?.firebaseProjectId || null,
         activeDeviceTokens: Number(result?.fcmResult?.activeDeviceTokens || 0),
         fcmSent: Number(result?.fcmResult?.sent || 0),
+        fcmFailed: Number(result?.fcmResult?.failed || 0),
+        errors: Array.isArray(result?.fcmResult?.errors) ? result.fcmResult.errors : [],
         reason: result?.fcmResult?.reason || null,
     }, "Push notification processed"));
 });

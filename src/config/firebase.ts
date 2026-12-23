@@ -4,6 +4,8 @@ import admin from 'firebase-admin';
 import { prisma } from './prisma';
 
 let isFirebaseReady = false;
+let firebaseInitError: string | null = null;
+let firebaseProjectId: string | null = null;
 
 const parseRawServiceAccountJson = (raw: string): Record<string, any> => {
   let trimmed = String(raw || '').trim();
@@ -12,6 +14,9 @@ const parseRawServiceAccountJson = (raw: string): Record<string, any> => {
     (trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.startsWith('{"'))
   ) {
     trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (!trimmed) {
+    throw new Error('Empty Firebase service account string');
   }
 
   let parsed: Record<string, any>;
@@ -31,11 +36,11 @@ const parseRawServiceAccountJson = (raw: string): Record<string, any> => {
 
 const loadServiceAccount = (): Record<string, any> | null => {
   try {
-    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON && process.env.FIREBASE_SERVICE_ACCOUNT_JSON.trim().length > 10) {
       return parseRawServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
     }
-    if (process.env.FIREBASE_SERVICE_ACCOUNT_BASE64) {
-      const decoded = Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64, 'base64').toString('utf8');
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 && process.env.FIREBASE_SERVICE_ACCOUNT_BASE64.trim().length > 10) {
+      const decoded = Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64.trim(), 'base64').toString('utf8');
       return parseRawServiceAccountJson(decoded);
     }
     if (
@@ -57,7 +62,8 @@ const loadServiceAccount = (): Record<string, any> | null => {
       }
     }
   } catch (err: any) {
-    console.warn('⚠️ Firebase service account parse warning:', err?.message || err);
+    firebaseInitError = err?.message || 'firebase_service_account_parse_error';
+    console.warn('⚠️ Firebase service account parse warning:', firebaseInitError);
   }
   return null;
 };
@@ -69,19 +75,31 @@ try {
       credential: admin.credential.cert(serviceAccount),
     });
     isFirebaseReady = true;
-    console.log('🔥 Firebase Admin initialized for Mobile FCM Push');
+    firebaseProjectId = serviceAccount.project_id || null;
+    firebaseInitError = null;
+    console.log(`🔥 Firebase Admin initialized for Mobile FCM Push (project: ${firebaseProjectId || 'unknown'})`);
   } else if (admin.apps.length > 0) {
     isFirebaseReady = true;
+    firebaseProjectId = (admin.app().options?.projectId as string) || null;
   } else {
+    if (!firebaseInitError) {
+      firebaseInitError = 'firebase_credentials_missing';
+    }
     console.warn(
       '⚠️ Firebase Admin not configured (set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_BASE64, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)'
     );
   }
 } catch (err: any) {
-  console.warn('⚠️ Firebase Admin init skipped:', err?.message || err);
+  firebaseInitError = err?.message || 'firebase_init_failed';
+  console.warn('⚠️ Firebase Admin init skipped:', firebaseInitError);
 }
 
 export const isFirebaseConfigured = () => isFirebaseReady;
+export const getFirebaseStatus = () => ({
+  configured: isFirebaseReady,
+  projectId: firebaseProjectId,
+  initError: firebaseInitError,
+});
 
 const INVALID_FCM_ERROR_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -130,7 +148,13 @@ export const sendFcmPush = async (
 ) => {
   const uniqueTokens = Array.from(new Set((tokens || []).map((t) => String(t || '').trim()).filter(Boolean)));
   if (!isFirebaseReady || uniqueTokens.length === 0) {
-    return { sent: 0, total: uniqueTokens.length };
+    return {
+      sent: 0,
+      failed: 0,
+      total: uniqueTokens.length,
+      errors: [] as string[],
+      reason: !isFirebaseReady ? firebaseInitError || 'firebase_not_configured' : 'no_tokens',
+    };
   }
 
   // FCM data values must be strings
@@ -142,7 +166,12 @@ export const sendFcmPush = async (
   });
 
   const tag = stringData.notificationId || stringData.announcementId || stringData.tag || undefined;
+  if (tag && !stringData.tag) {
+    stringData.tag = tag;
+  }
   let totalSent = 0;
+  let totalFailed = 0;
+  const allErrors: string[] = [];
 
   // Send in chunks of 500 (FCM multicast limit)
   for (let i = 0; i < uniqueTokens.length; i += 500) {
@@ -158,6 +187,9 @@ export const sendFcmPush = async (
           notification: {
             sound: 'default',
             defaultSound: true,
+            defaultVibrateTimings: true,
+            defaultLightSettings: true,
+            color: '#075C40',
             channelId: 'oshudwala_orders',
             priority: 'max',
             visibility: 'public',
@@ -179,13 +211,13 @@ export const sendFcmPush = async (
       });
 
       totalSent += response.successCount || 0;
+      totalFailed += response.failureCount || 0;
 
       const deadTokensByReason: Record<string, string[]> = {};
-      const deliveryErrors: string[] = [];
       response.responses?.forEach((resItem, idx) => {
         if (!resItem.success) {
           const code = resItem.error?.code || 'unknown';
-          deliveryErrors.push(code);
+          if (!allErrors.includes(code)) allErrors.push(code);
           console.warn('⚠️ FCM token delivery failed:', code, resItem.error?.message || '');
           if (INVALID_FCM_ERROR_CODES.has(code)) {
             if (!deadTokensByReason[code]) deadTokensByReason[code] = [];
@@ -209,11 +241,20 @@ export const sendFcmPush = async (
         }
       }
     } catch (err: any) {
+      totalFailed += batch.length;
+      const errCode = String(err?.code || err?.message || 'fcm_batch_error');
+      if (!allErrors.includes(errCode)) allErrors.push(errCode);
       console.warn('⚠️ FCM send error:', err?.message || err);
     }
   }
 
-  return { sent: totalSent, total: uniqueTokens.length };
+  return {
+    sent: totalSent,
+    failed: totalFailed,
+    total: uniqueTokens.length,
+    errors: allErrors,
+    reason: allErrors.length > 0 && totalSent === 0 ? allErrors[0] : null,
+  };
 };
 
 export const sendFcmToUser = async (
@@ -228,10 +269,28 @@ export const sendFcmToUser = async (
   }
 ) => {
   if (!isFirebaseReady) {
-    return { sent: 0, total: 0, firebaseConfigured: false, activeDeviceTokens: 0, reason: 'firebase_not_configured' };
+    return {
+      sent: 0,
+      failed: 0,
+      total: 0,
+      errors: [] as string[],
+      firebaseConfigured: false,
+      firebaseProjectId: null,
+      activeDeviceTokens: 0,
+      reason: firebaseInitError || 'firebase_not_configured',
+    };
   }
   if (!userId || !payload?.title || !payload?.body) {
-    return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: 0, reason: 'invalid_payload' };
+    return {
+      sent: 0,
+      failed: 0,
+      total: 0,
+      errors: [] as string[],
+      firebaseConfigured: true,
+      firebaseProjectId,
+      activeDeviceTokens: 0,
+      reason: 'invalid_payload',
+    };
   }
 
   try {
@@ -251,10 +310,28 @@ export const sendFcmToUser = async (
     ]);
 
     if (globalSetting && globalSetting.pushEnabled === false) {
-      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'push_disabled_global' };
+      return {
+        sent: 0,
+        failed: 0,
+        total: 0,
+        errors: [] as string[],
+        firebaseConfigured: true,
+        firebaseProjectId,
+        activeDeviceTokens: deviceTokens.length,
+        reason: 'push_disabled_global',
+      };
     }
     if (categoryPref && categoryPref.pushEnabled === false) {
-      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'push_disabled_category' };
+      return {
+        sent: 0,
+        failed: 0,
+        total: 0,
+        errors: [] as string[],
+        firebaseConfigured: true,
+        firebaseProjectId,
+        activeDeviceTokens: deviceTokens.length,
+        reason: 'push_disabled_category',
+      };
     }
     if (
       payload.priority !== 'URGENT' &&
@@ -265,12 +342,30 @@ export const sendFcmToUser = async (
         globalSetting.timezone
       )
     ) {
-      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: deviceTokens.length, reason: 'quiet_hours' };
+      return {
+        sent: 0,
+        failed: 0,
+        total: 0,
+        errors: [] as string[],
+        firebaseConfigured: true,
+        firebaseProjectId,
+        activeDeviceTokens: deviceTokens.length,
+        reason: 'quiet_hours',
+      };
     }
 
     const tokens = deviceTokens.map((d) => d.token).filter(Boolean);
     if (tokens.length === 0) {
-      return { sent: 0, total: 0, firebaseConfigured: true, activeDeviceTokens: 0, reason: 'no_active_device_tokens' };
+      return {
+        sent: 0,
+        failed: 0,
+        total: 0,
+        errors: [] as string[],
+        firebaseConfigured: true,
+        firebaseProjectId,
+        activeDeviceTokens: 0,
+        reason: 'no_active_device_tokens',
+      };
     }
 
     const res = await sendFcmPush(tokens, payload.title, payload.body, {
@@ -281,11 +376,21 @@ export const sendFcmToUser = async (
     return {
       ...res,
       firebaseConfigured: true,
+      firebaseProjectId,
       activeDeviceTokens: tokens.length,
     };
   } catch (err: any) {
     console.warn('⚠️ FCM sendToUser warning:', err?.message || err);
-    return { sent: 0, total: 0, firebaseConfigured: isFirebaseReady, activeDeviceTokens: 0, reason: err?.message || 'fcm_error' };
+    return {
+      sent: 0,
+      failed: 0,
+      total: 0,
+      errors: [String(err?.code || err?.message || 'fcm_error')],
+      firebaseConfigured: isFirebaseReady,
+      firebaseProjectId,
+      activeDeviceTokens: 0,
+      reason: err?.message || 'fcm_error',
+    };
   }
 };
 
