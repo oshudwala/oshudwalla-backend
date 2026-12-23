@@ -6,6 +6,7 @@ import compression from 'compression';
 import { ApiError } from './utils/apiError';
 import routes from './routes';
 import { setupSwagger } from './docs/swagger';
+import { publicReadCacheMiddleware } from './middlewares/publicReadCache';
 
 const app: Application = express();
 
@@ -66,7 +67,7 @@ app.get('/health', (req: Request, res: Response) => {
     res.status(200).json({ status: 'OK', message: 'Oshud Wala API is running' });
 });
 
-app.use('/api/v1', routes);
+app.use('/api/v1', publicReadCacheMiddleware, routes);
 
 app.use((req: Request, res: Response, next: NextFunction) => {
     next(new ApiError(404, "Route not found"));

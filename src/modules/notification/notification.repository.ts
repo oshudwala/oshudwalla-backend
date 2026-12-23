@@ -191,7 +191,21 @@ export const createInAppNotification = async (data: {
     });
 };
 
+const _pharmacySyncAt = new Map<string, number>();
+const PHARMACY_SYNC_THROTTLE_MS = 30_000;
+
 export const syncPharmacyNotifications = async (userId: string, role?: string) => {
+    const now = Date.now();
+    const lastRun = _pharmacySyncAt.get(userId) || 0;
+    if (now - lastRun < PHARMACY_SYNC_THROTTLE_MS) {
+        return;
+    }
+    _pharmacySyncAt.set(userId, now);
+    if (_pharmacySyncAt.size > 1000) {
+        const oldestKey = _pharmacySyncAt.keys().next().value;
+        if (oldestKey) _pharmacySyncAt.delete(oldestKey);
+    }
+
     try {
         const user = await prisma.user.findUnique({
             where: { id: userId },
@@ -222,7 +236,7 @@ export const syncPharmacyNotifications = async (userId: string, role?: string) =
 
         if (!targetPharmacyId) return;
 
-        // 1. Sync pending prescriptions for this pharmacy
+        // 1. Sync pending prescriptions for this pharmacy (concurrent batch)
         const pendingRx = await prisma.prescription.findMany({
             where: {
                 status: { in: ['SUBMITTED', 'FORWARDED_TO_PHARMACY', 'PHARMACY_VERIFYING'] },
@@ -230,32 +244,34 @@ export const syncPharmacyNotifications = async (userId: string, role?: string) =
             },
             take: 20,
             orderBy: { createdAt: 'desc' },
-            include: { items: true },
+            select: { id: true, prescriptionNumber: true },
         });
 
-        for (const rx of pendingRx) {
-            const dedupeKey = `rx_audit_${rx.id}`;
-            await prisma.notification.upsert({
-                where: { userId_dedupeKey: { userId, dedupeKey } },
-                create: {
-                    userId,
-                    category: 'PRESCRIPTION',
-                    eventType: 'PRESCRIPTION_SUBMITTED',
-                    title: `Prescription Awaiting Audit #${rx.prescriptionNumber}`,
-                    body: `Prescription #${rx.prescriptionNumber} submitted for pharmacist verification & dispensing.`,
-                    data: {
-                        prescriptionId: rx.id,
-                        prescriptionNumber: rx.prescriptionNumber,
-                        link: '/pharmacy/prescriptions',
+        await Promise.allSettled(
+            pendingRx.map((rx) => {
+                const dedupeKey = `rx_audit_${rx.id}`;
+                return prisma.notification.upsert({
+                    where: { userId_dedupeKey: { userId, dedupeKey } },
+                    create: {
+                        userId,
+                        category: 'PRESCRIPTION',
+                        eventType: 'PRESCRIPTION_SUBMITTED',
+                        title: `Prescription Awaiting Audit #${rx.prescriptionNumber}`,
+                        body: `Prescription #${rx.prescriptionNumber} submitted for pharmacist verification & dispensing.`,
+                        data: {
+                            prescriptionId: rx.id,
+                            prescriptionNumber: rx.prescriptionNumber,
+                            link: '/pharmacy/prescriptions',
+                        },
+                        priority: 'HIGH',
+                        dedupeKey,
                     },
-                    priority: 'HIGH',
-                    dedupeKey,
-                },
-                update: {},
-            }).catch(() => {});
-        }
+                    update: {},
+                });
+            })
+        );
 
-        // 2. Sync orders requiring pharmacy fulfillment
+        // 2. Sync orders requiring pharmacy fulfillment (concurrent batch)
         const activeOrders = await prisma.order.findMany({
             where: {
                 pharmacyId: targetPharmacyId,
@@ -263,40 +279,42 @@ export const syncPharmacyNotifications = async (userId: string, role?: string) =
             },
             take: 20,
             orderBy: { placedAt: 'desc' },
-            include: { items: true },
+            select: { id: true, orderNumber: true, status: true, totalPaise: true },
         });
 
-        for (const o of activeOrders) {
-            const dedupeKey = `ord_action_${o.status.toLowerCase()}_${o.id}`;
-            let title = `Order #${o.orderNumber}`;
-            let body = `Order #${o.orderNumber} for ₹${(o.totalPaise / 100).toFixed(2)}`;
-            let link = '/pharmacy/orders';
+        await Promise.allSettled(
+            activeOrders.map((o) => {
+                const dedupeKey = `ord_action_${o.status.toLowerCase()}_${o.id}`;
+                let title = `Order #${o.orderNumber}`;
+                let body = `Order #${o.orderNumber} for ₹${(o.totalPaise / 100).toFixed(2)}`;
+                let link = '/pharmacy/orders';
 
-            if (o.status === 'PREPARING') {
-                title = `Order #${o.orderNumber} - Approved & Preparing`;
-                body = `Prescription approved. Pack medicines and click "Prepared" when ready for pickup.`;
-                link = '/pharmacy/orders';
-            } else if (o.status === 'READY_FOR_PICKUP') {
-                title = `Order #${o.orderNumber} - Approved & Prepared`;
-                body = `Medicines packed and ready for rider pickup and handover.`;
-                link = '/pharmacy/pickup';
-            }
+                if (o.status === 'PREPARING') {
+                    title = `Order #${o.orderNumber} - Approved & Preparing`;
+                    body = `Prescription approved. Pack medicines and click "Prepared" when ready for pickup.`;
+                    link = '/pharmacy/orders';
+                } else if (o.status === 'READY_FOR_PICKUP') {
+                    title = `Order #${o.orderNumber} - Approved & Prepared`;
+                    body = `Medicines packed and ready for rider pickup and handover.`;
+                    link = '/pharmacy/pickup';
+                }
 
-            await prisma.notification.upsert({
-                where: { userId_dedupeKey: { userId, dedupeKey } },
-                create: {
-                    userId,
-                    category: o.status === 'READY_FOR_PICKUP' ? 'DELIVERY' : 'ORDER',
-                    eventType: `ORDER_${o.status}`,
-                    title,
-                    body,
-                    data: { orderId: o.id, orderNumber: o.orderNumber, link },
-                    priority: 'NORMAL',
-                    dedupeKey,
-                },
-                update: {},
-            }).catch(() => {});
-        }
+                return prisma.notification.upsert({
+                    where: { userId_dedupeKey: { userId, dedupeKey } },
+                    create: {
+                        userId,
+                        category: o.status === 'READY_FOR_PICKUP' ? 'DELIVERY' : 'ORDER',
+                        eventType: `ORDER_${o.status}`,
+                        title,
+                        body,
+                        data: { orderId: o.id, orderNumber: o.orderNumber, link },
+                        priority: 'NORMAL',
+                        dedupeKey,
+                    },
+                    update: {},
+                });
+            })
+        );
     } catch (err) {
         console.warn('syncPharmacyNotifications warning:', err);
     }
