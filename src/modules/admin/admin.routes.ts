@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { getUsersList, updateUserAccess, updateUserProfile, getSettings, setSetting, removeUser } from './admin.controller';
+import { getUsersList, updateUserAccess, updateUserProfile, updateUserPassword, getSettings, setSetting, removeUser } from './admin.controller';
 import { updateRider } from '../rider/rider.controller';
 import { validate } from '../../middlewares/validate.middleware';
-import { updateUserAccessSchema, updateUserProfileSchema, platformSettingSchema } from './admin.validation';
+import { updateUserAccessSchema, updateUserProfileSchema, updateUserPasswordSchema, platformSettingSchema } from './admin.validation';
 import { updateRiderSchema } from '../rider/rider.validation';
 import { authenticate, authorizeRoles } from '../../middlewares/auth.middleware';
 
@@ -21,6 +21,7 @@ router.use(authorizeRoles('SUPER_ADMIN'));
 
 router.get('/users', getUsersList);
 router.put('/users/:id/access', validate(updateUserAccessSchema), updateUserAccess);
+router.put('/users/:id/password', validate(updateUserPasswordSchema), updateUserPassword);
 router.put('/users/:id', validate(updateUserProfileSchema), updateUserProfile);
 router.delete('/users/:id', removeUser);
 

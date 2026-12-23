@@ -27,3 +27,13 @@ export const platformSettingSchema = z.object({
         value: z.any() // JSON value
     })
 });
+
+export const updateUserPasswordSchema = z.object({
+    params: z.object({ id: z.string().min(1, "Valid target id is required") }),
+    body: z.object({
+        password: z.string().min(6, "Password must be at least 6 characters").max(128, "Password must be at most 128 characters"),
+        entityType: z.enum(['user', 'doctor', 'pharmacy', 'clinic', 'rider', 'receptionist']).optional(),
+        phone: z.string().optional(),
+        email: z.string().optional(),
+    }),
+});

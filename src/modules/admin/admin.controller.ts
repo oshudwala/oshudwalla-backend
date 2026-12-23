@@ -41,3 +41,12 @@ export const removeUser = asyncHandler(async (req: AuthRequest, res: Response) =
     const result = await adminService.deleteUser(id);
     res.status(200).json(new ApiResponse(200, result, "User deleted successfully"));
 });
+
+
+export const updateUserPassword = asyncHandler(async (req: AuthRequest, res: Response) => {
+    const { id } = req.params;
+    const { password, entityType, phone, email } = req.body;
+    const adminId = req.user?.userId;
+    const result = await adminService.changeUserPassword(id, password, adminId, { entityType, phone, email });
+    res.status(200).json(new ApiResponse(200, result, "Staff password updated successfully"));
+});

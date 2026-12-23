@@ -1,3 +1,4 @@
+import bcrypt from 'bcrypt';
 import { ApiError } from '../../utils/apiError';
 import * as adminRepo from './admin.repository';
 import { RoleName, UserStatus } from '@prisma/client';
@@ -103,4 +104,132 @@ export const deleteUser = async (userId: string) => {
         console.error("Failed to delete user:", error);
         throw new ApiError(500, "Failed to delete user profile from database.");
     }
+};
+
+
+export const changeUserPassword = async (
+    targetId: string,
+    newPassword: string,
+    adminUserId?: string,
+    meta?: { entityType?: string; phone?: string; email?: string }
+) => {
+    const cleanPassword = String(newPassword || '');
+    if (cleanPassword.length < 6) {
+        throw new ApiError(400, 'Password must be at least 6 characters long');
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId);
+    let user: any = null;
+
+    if (isUuid) {
+        user = await prisma.user.findUnique({
+            where: { id: targetId },
+            include: { role: { select: { name: true } } },
+        });
+
+        if (!user) {
+            const doc = await prisma.doctor.findUnique({
+                where: { id: targetId },
+                select: { userId: true },
+            }).catch(() => null);
+            if (doc?.userId) {
+                user = await prisma.user.findUnique({
+                    where: { id: doc.userId },
+                    include: { role: { select: { name: true } } },
+                });
+            }
+        }
+
+        if (!user) {
+            const staffList = await prisma.pharmacyStaff.findMany({
+                where: { pharmacyId: targetId, isActive: true },
+                orderBy: { createdAt: 'asc' },
+                select: { userId: true, staffRole: true },
+            }).catch(() => []);
+            const ownerOrStaff = staffList.find((s) => s.staffRole === 'OWNER') || staffList[0];
+            if (ownerOrStaff?.userId) {
+                user = await prisma.user.findUnique({
+                    where: { id: ownerOrStaff.userId },
+                    include: { role: { select: { name: true } } },
+                });
+            }
+        }
+
+        if (!user) {
+            const rider = await prisma.riderProfile.findUnique({
+                where: { id: targetId },
+                select: { userId: true },
+            }).catch(() => null);
+            if (rider?.userId) {
+                user = await prisma.user.findUnique({
+                    where: { id: rider.userId },
+                    include: { role: { select: { name: true } } },
+                });
+            }
+        }
+    }
+
+    if (!user && (meta?.phone || meta?.email)) {
+        const cleanPhone = meta?.phone ? String(meta.phone).replace(/[^0-9]/g, '') : '';
+        const cleanEmail = meta?.email && meta.email.includes('@') ? String(meta.email).trim().toLowerCase() : '';
+        const orClauses: any[] = [];
+        if (cleanPhone) {
+            orClauses.push({ phone: cleanPhone });
+            if (cleanPhone.length > 10) orClauses.push({ phone: cleanPhone.slice(-10) });
+        }
+        if (cleanEmail) {
+            orClauses.push({ email: { equals: cleanEmail, mode: 'insensitive' } });
+        }
+        if (orClauses.length > 0) {
+            user = await prisma.user.findFirst({
+                where: { OR: orClauses },
+                include: { role: { select: { name: true } } },
+            });
+        }
+    }
+
+    if (!user) {
+        throw new ApiError(404, 'Staff user account not found for password reset');
+    }
+
+    const passwordHash = await bcrypt.hash(cleanPassword, 10);
+
+    await prisma.user.update({
+        where: { id: user.id },
+        data: {
+            passwordHash,
+            failedLoginCount: 0,
+            lockedUntil: null,
+        },
+    });
+
+    // Force re-login on old devices when resetting another user's password
+    if (!adminUserId || adminUserId !== user.id) {
+        await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
+    }
+
+    if (adminUserId) {
+        await prisma.auditLog.create({
+            data: {
+                actorId: adminUserId,
+                actorRole: 'SUPER_ADMIN',
+                action: 'ADMIN_RESET_STAFF_PASSWORD',
+                entityType: 'User',
+                entityId: user.id,
+                after: {
+                    targetRole: user.role?.name || null,
+                    phone: user.phone,
+                    entityType: meta?.entityType || null,
+                } as any,
+            },
+        }).catch(() => {});
+    }
+
+    return {
+        id: user.id,
+        fullName: user.fullName,
+        phone: user.phone,
+        email: user.email,
+        role: user.role?.name || null,
+    };
 };
