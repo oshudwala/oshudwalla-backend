@@ -181,30 +181,44 @@ export const placeOrderFromCartTx = (
 ) =>
     prisma.$transaction(
         async (tx) => {
-            if (idempotencyKey) {
-                const existing = await tx.order.findUnique({
-                    where: { patientId_idempotencyKey: { patientId, idempotencyKey } },
-                    include: { items: true },
-                });
-                if (existing) return existing;
-            }
+            const [existingOrder, specificAddress, defaultAddress, initialCart, primaryPharm, fallbackPharm] =
+                await Promise.all([
+                    idempotencyKey
+                        ? tx.order.findUnique({
+                              where: { patientId_idempotencyKey: { patientId, idempotencyKey } },
+                              include: { items: true },
+                          })
+                        : Promise.resolve(null),
+                    addressId && isUuid(addressId)
+                        ? tx.address.findFirst({
+                              where: { id: addressId, userId: patientId, deletedAt: null },
+                          })
+                        : Promise.resolve(null),
+                    tx.address.findFirst({
+                        where: { userId: patientId, deletedAt: null },
+                        orderBy: { isDefault: 'desc' },
+                    }),
+                    tx.cart.findUnique({
+                        where: { userId: patientId },
+                        include: { items: { include: { product: true } } },
+                    }),
+                    tx.pharmacy.findFirst({
+                        where: { isPrimary: true, status: 'ACTIVE' },
+                    }),
+                    tx.pharmacy.findFirst({
+                        where: { status: 'ACTIVE', hasMedicineService: true },
+                    }),
+                ]);
 
-            let address = (addressId && isUuid(addressId))
-                ? await tx.address.findFirst({
-                    where: { id: addressId, userId: patientId, deletedAt: null },
-                })
-                : null;
+            if (existingOrder) return existingOrder;
 
-            if (!address) {
-                address = await tx.address.findFirst({
-                    where: { userId: patientId, deletedAt: null },
-                    orderBy: { isDefault: 'desc' },
-                });
-            }
-
+            let address = specificAddress || defaultAddress;
             if (!address) {
                 const addrData = typeof passedAddress === 'object' && passedAddress !== null ? passedAddress : {};
-                const user = await tx.user.findUnique({ where: { id: patientId } });
+                const user = await tx.user.findUnique({
+                    where: { id: patientId },
+                    select: { fullName: true, phone: true },
+                });
                 address = await tx.address.create({
                     data: {
                         userId: patientId,
@@ -220,10 +234,7 @@ export const placeOrderFromCartTx = (
                 });
             }
 
-            let cart = await tx.cart.findUnique({
-                where: { userId: patientId },
-                include: { items: { include: { product: true } } },
-            });
+            let cart = initialCart;
 
             if (
                 (!cart || cart.items.length === 0) &&
@@ -237,32 +248,51 @@ export const placeOrderFromCartTx = (
                         include: { items: { include: { product: true } } },
                     });
                 }
-                for (const it of passedItems) {
-                    const pid = it.productId || it.id;
-                    let prod: any = null;
-                    if (pid && isUuid(pid)) {
-                        prod = await tx.product.findUnique({ where: { id: pid } });
-                    }
-                    if (!prod && it.name) {
-                        prod = await tx.product.findFirst({
-                            where: { name: { equals: String(it.name).trim(), mode: 'insensitive' }, isActive: true },
-                        });
-                    }
-                    if (!prod) {
-                        prod = await tx.product.findFirst({ where: { isActive: true } });
-                    }
-                    if (prod) {
-                        await tx.cartItem.upsert({
-                            where: { cartId_productId: { cartId: cart.id, productId: prod.id } },
-                            update: { quantity: Number(it.quantity || it.qty || 1) },
-                            create: {
-                                cartId: cart.id,
-                                productId: prod.id,
-                                quantity: Number(it.quantity || it.qty || 1),
-                            },
-                        });
-                    }
+
+                const uuidIds = Array.from(
+                    new Set(
+                        passedItems
+                            .map((it: any) => it.productId || it.id)
+                            .filter((pid: any) => pid && isUuid(pid))
+                    )
+                );
+                const [byIdProducts, fallbackActiveProd] = await Promise.all([
+                    uuidIds.length > 0
+                        ? tx.product.findMany({ where: { id: { in: uuidIds } } })
+                        : Promise.resolve([]),
+                    tx.product.findFirst({ where: { isActive: true } }),
+                ]);
+                const prodById = new Map(byIdProducts.map((pr: any) => [pr.id, pr]));
+
+                const resolvedPairs = await Promise.all(
+                    passedItems.map(async (it: any) => {
+                        const pid = it.productId || it.id;
+                        let prod: any = pid && prodById.has(pid) ? prodById.get(pid) : null;
+                        if (!prod && it.name) {
+                            prod = await tx.product.findFirst({
+                                where: { name: { equals: String(it.name).trim(), mode: 'insensitive' }, isActive: true },
+                            });
+                        }
+                        if (!prod) prod = fallbackActiveProd;
+                        return prod ? { prod, quantity: Number(it.quantity || it.qty || 1) } : null;
+                    })
+                );
+
+                const dedupedQty = new Map<string, number>();
+                for (const pair of resolvedPairs) {
+                    if (pair) dedupedQty.set(pair.prod.id, pair.quantity);
                 }
+
+                await Promise.all(
+                    Array.from(dedupedQty.entries()).map(([productId, quantity]) =>
+                        tx.cartItem.upsert({
+                            where: { cartId_productId: { cartId: cart!.id, productId } },
+                            update: { quantity },
+                            create: { cartId: cart!.id, productId, quantity },
+                        })
+                    )
+                );
+
                 cart = await tx.cart.findUnique({
                     where: { id: cart.id },
                     include: { items: { include: { product: true } } },
@@ -273,13 +303,7 @@ export const placeOrderFromCartTx = (
                 throw new ApiError(400, 'Your cart is empty');
             }
 
-            const primary =
-                (await tx.pharmacy.findFirst({
-                    where: { isPrimary: true, status: 'ACTIVE' },
-                })) ||
-                (await tx.pharmacy.findFirst({
-                    where: { status: 'ACTIVE', hasMedicineService: true },
-                }));
+            const primary = primaryPharm || fallbackPharm;
             if (!primary) throw new ApiError(400, 'No active Primary Pharmacy configured');
             const targetPharmacyId = primary.id;
 
