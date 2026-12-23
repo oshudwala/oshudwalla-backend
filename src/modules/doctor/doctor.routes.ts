@@ -27,6 +27,7 @@ const router = Router();
 
 // Lightweight 60s in-memory cache for public doctor directory & detail
 const doctorPublicCache = new Map<string, { data: any; expiresAt: number }>();
+export const flushDoctorPublicCache = () => doctorPublicCache.clear();
 const DOCTOR_CACHE_TTL_MS = 60_000;
 
 const cachePublicDoctorGet = (req: any, res: any, next: any) => {
