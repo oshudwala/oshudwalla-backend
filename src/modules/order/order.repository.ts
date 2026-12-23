@@ -26,43 +26,51 @@ const sanitizeNonDemoAddrField = (val: any): string => {
 };
 
 const hydrateOrderPharmacies = async (orders: any[]) => {
-    const pharms = orders.map((o) => o?.pharmacy).filter(Boolean);
-    let result = orders;
-    if (pharms.length > 0) {
-        const hydrated = await hydratePharmacyRegFields(pharms);
-        const byId = new Map(hydrated.map((p: any) => [p.id, p]));
-        result = orders.map((o) =>
-            o?.pharmacy?.id ? { ...o, pharmacy: byId.get(o.pharmacy.id) || o.pharmacy } : o
-        );
+    const uniquePharmsMap = new Map<string, any>();
+    for (const o of orders) {
+        if (o?.pharmacy?.id && !uniquePharmsMap.has(o.pharmacy.id)) {
+            uniquePharmsMap.set(o.pharmacy.id, o.pharmacy);
+        }
     }
+    const pharms = Array.from(uniquePharmsMap.values());
 
     const cancelActorIds = Array.from(
         new Set(
-            result
+            orders
                 .filter((o) => o?.status === 'CANCELLED' && Array.isArray(o.history))
                 .map((o) => o.history.find((h: any) => h.toStatus === 'CANCELLED')?.actorId)
                 .filter((id): id is string => Boolean(id && isUuid(id)))
         )
     );
 
-    if (cancelActorIds.length > 0) {
-        const users = await prisma.user.findMany({
-            where: { id: { in: cancelActorIds } },
-            select: { id: true, fullName: true, role: { select: { name: true } } },
-        });
-        const actorMap = new Map(users.map((u) => [u.id, u]));
-        result = result.map((o) => {
-            if (o?.status !== 'CANCELLED' || !Array.isArray(o.history)) return o;
-            const cancelEntry = o.history.find((h: any) => h.toStatus === 'CANCELLED');
+    const [hydratedPharms, cancelUsers] = await Promise.all([
+        pharms.length > 0 ? hydratePharmacyRegFields(pharms) : Promise.resolve([]),
+        cancelActorIds.length > 0
+            ? prisma.user.findMany({
+                  where: { id: { in: cancelActorIds } },
+                  select: { id: true, fullName: true, role: { select: { name: true } } },
+              })
+            : Promise.resolve([]),
+    ]);
+
+    const byId = new Map(hydratedPharms.map((p: any) => [p.id, p]));
+    const actorMap = new Map(cancelUsers.map((u: any) => [u.id, u]));
+
+    let result = orders.map((o) => {
+        let next = o?.pharmacy?.id ? { ...o, pharmacy: byId.get(o.pharmacy.id) || o.pharmacy } : o;
+        if (next?.status === 'CANCELLED' && Array.isArray(next.history)) {
+            const cancelEntry = next.history.find((h: any) => h.toStatus === 'CANCELLED');
             const actorUser = cancelEntry?.actorId ? actorMap.get(cancelEntry.actorId) : null;
-            if (!cancelEntry && !actorUser) return o;
-            return {
-                ...o,
-                _cancelledByRole: cancelEntry?.actorRole || actorUser?.role?.name || null,
-                _cancelledByName: actorUser?.fullName || null,
-            };
-        });
-    }
+            if (cancelEntry || actorUser) {
+                next = {
+                    ...next,
+                    _cancelledByRole: cancelEntry?.actorRole || actorUser?.role?.name || null,
+                    _cancelledByName: actorUser?.fullName || null,
+                };
+            }
+        }
+        return next;
+    });
 
     const rxs = result.map((o) => o?.prescription).filter(Boolean);
     if (rxs.length > 0) {
@@ -949,7 +957,7 @@ export const formatSingleOrder = (o: any) => {
 export const listPatientOrders = async (patientId: string) => {
     let userPhone: string | null = null;
     if (isUuid(patientId)) {
-        const user = await prisma.user.findUnique({ where: { id: patientId } });
+        const user = await prisma.user.findUnique({ where: { id: patientId }, select: { phone: true } });
         if (user?.phone) userPhone = user.phone.replace(/[^0-9]/g, '');
     }
 
@@ -975,6 +983,7 @@ export const listPatientOrders = async (patientId: string) => {
     const orders = await prisma.order.findMany({
         where: whereClause,
         orderBy: { placedAt: 'desc' },
+        take: 80,
         include: {
             items: { include: { product: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
@@ -1011,6 +1020,7 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
     const orders = await prisma.order.findMany({
         where: { pharmacyId },
         orderBy: { placedAt: 'desc' },
+        take: 150,
         include: {
             items: { include: { product: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
@@ -1044,6 +1054,7 @@ export const listPharmacyOrders = async (pharmacyId: string) => {
 export const listAllOrders = async () => {
     const orders = await prisma.order.findMany({
         orderBy: { placedAt: 'desc' },
+        take: 200,
         include: {
             items: { include: { product: true } },
             pharmacy: { select: { id: true, name: true, phone: true, line1: true, city: true, email: true, licenseNumber: true } },
