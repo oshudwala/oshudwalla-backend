@@ -6,30 +6,77 @@ import { prisma } from './prisma';
 let isFirebaseReady = false;
 let firebaseInitError: string | null = null;
 let firebaseProjectId: string | null = null;
+let loggedMissingWarning = false;
+
+const escapeControlCharsInsideJsonStrings = (input: string): string => {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        out += '\\r';
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out;
+};
 
 const parseRawServiceAccountJson = (raw: string): Record<string, any> => {
   let trimmed = String(raw || '').trim();
-  if (
-    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.startsWith('{"'))
-  ) {
-    trimmed = trimmed.slice(1, -1).trim();
-  }
   if (!trimmed) {
     throw new Error('Empty Firebase service account string');
   }
 
+  const tryParseObject = (input: string): Record<string, any> => {
+    let val: any;
+    try {
+      val = JSON.parse(input);
+    } catch {
+      // Escape raw newlines ONLY inside JSON string literals (preserves pretty-printed multi-line JSON!)
+      val = JSON.parse(escapeControlCharsInsideJsonStrings(input));
+    }
+    if (typeof val === 'string') {
+      val = JSON.parse(val);
+    }
+    return val;
+  };
+
   let parsed: Record<string, any>;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = tryParseObject(trimmed);
   } catch {
-    // Fallback if hosting env or double-quoted .env unescaped \n inside private_key
-    const repaired = trimmed.replace(/\r?\n/g, '\\n');
-    parsed = JSON.parse(repaired);
+    // Strip wrapping single/double quotes added by some hosting UIs or .env parsers
+    const unwrapped =
+      (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+      (trimmed.startsWith('"') && trimmed.endsWith('"'))
+        ? trimmed.slice(1, -1).trim()
+        : trimmed;
+    parsed = tryParseObject(unwrapped);
   }
 
   if (typeof parsed?.private_key === 'string') {
-    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    parsed.private_key = parsed.private_key
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n');
   }
   return parsed;
 };
@@ -68,38 +115,60 @@ const loadServiceAccount = (): Record<string, any> | null => {
   return null;
 };
 
-try {
-  const serviceAccount = loadServiceAccount();
-  if (!admin.apps.length && serviceAccount) {
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount),
-    });
-    isFirebaseReady = true;
-    firebaseProjectId = serviceAccount.project_id || null;
-    firebaseInitError = null;
-    console.log(`🔥 Firebase Admin initialized for Mobile FCM Push (project: ${firebaseProjectId || 'unknown'})`);
-  } else if (admin.apps.length > 0) {
-    isFirebaseReady = true;
-    firebaseProjectId = (admin.app().options?.projectId as string) || null;
-  } else {
+const ensureFirebaseInitialized = () => {
+  if (isFirebaseReady) return true;
+
+  try {
+    if (admin.apps.length > 0) {
+      isFirebaseReady = true;
+      firebaseProjectId = (admin.app().options?.projectId as string) || firebaseProjectId || null;
+      firebaseInitError = null;
+      return true;
+    }
+
+    const serviceAccount = loadServiceAccount();
+    if (serviceAccount) {
+      admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount),
+      });
+      isFirebaseReady = true;
+      firebaseProjectId = serviceAccount.project_id || null;
+      firebaseInitError = null;
+      console.log(`🔥 Firebase Admin initialized for Mobile FCM Push (project: ${firebaseProjectId || 'unknown'})`);
+      return true;
+    }
+
     if (!firebaseInitError) {
       firebaseInitError = 'firebase_credentials_missing';
     }
-    console.warn(
-      '⚠️ Firebase Admin not configured (set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_BASE64, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)'
-    );
+    if (!loggedMissingWarning) {
+      loggedMissingWarning = true;
+      console.warn(
+        '⚠️ Firebase Admin not configured (set FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_SERVICE_ACCOUNT_BASE64, or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)'
+      );
+    }
+    return false;
+  } catch (err: any) {
+    firebaseInitError = err?.message || 'firebase_init_failed';
+    if (!loggedMissingWarning) {
+      loggedMissingWarning = true;
+      console.warn('⚠️ Firebase Admin init skipped:', firebaseInitError);
+    }
+    return false;
   }
-} catch (err: any) {
-  firebaseInitError = err?.message || 'firebase_init_failed';
-  console.warn('⚠️ Firebase Admin init skipped:', firebaseInitError);
-}
+};
 
-export const isFirebaseConfigured = () => isFirebaseReady;
-export const getFirebaseStatus = () => ({
-  configured: isFirebaseReady,
-  projectId: firebaseProjectId,
-  initError: firebaseInitError,
-});
+ensureFirebaseInitialized();
+
+export const isFirebaseConfigured = () => ensureFirebaseInitialized();
+export const getFirebaseStatus = () => {
+  ensureFirebaseInitialized();
+  return {
+    configured: isFirebaseReady,
+    projectId: firebaseProjectId,
+    initError: firebaseInitError,
+  };
+};
 
 const INVALID_FCM_ERROR_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -146,6 +215,7 @@ export const sendFcmPush = async (
   body: string,
   data: Record<string, any> = {}
 ) => {
+  ensureFirebaseInitialized();
   const uniqueTokens = Array.from(new Set((tokens || []).map((t) => String(t || '').trim()).filter(Boolean)));
   if (!isFirebaseReady || uniqueTokens.length === 0) {
     return {
@@ -269,7 +339,7 @@ export const sendFcmToUser = async (
     data?: Record<string, any>;
   }
 ) => {
-  if (!isFirebaseReady) {
+  if (!ensureFirebaseInitialized()) {
     return {
       sent: 0,
       failed: 0,
@@ -405,7 +475,7 @@ export const sendFcmToRoles = async (
     data?: Record<string, any>;
   }
 ) => {
-  if (!isFirebaseReady || !payload?.title || !payload?.body) {
+  if (!ensureFirebaseInitialized() || !payload?.title || !payload?.body) {
     return { sent: 0, total: 0 };
   }
 
