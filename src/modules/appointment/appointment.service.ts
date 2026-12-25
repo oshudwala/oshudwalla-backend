@@ -35,7 +35,7 @@ const safeNotify = async (userId: string | undefined | null, payload: {
     eventType: string;
     title: string;
     body: string;
-    priority?: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+    priority?: 'NORMAL' | 'HIGH';
     data?: Record<string, any>;
 }) => {
     if (!userId) return;

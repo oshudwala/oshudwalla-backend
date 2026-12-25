@@ -5,6 +5,7 @@ import * as notificationService from './notification.service';
 import { AuthRequest } from '../../middlewares/auth.middleware';
 import { enqueueNotification } from './notification.queue';
 import { getVapidPublicKey, saveWebPushSubscription, removeWebPushSubscription } from '../../config/webPush';
+import { getFirebaseStatus } from '../../config/firebase';
 
 export const registerToken = asyncHandler(async (req: AuthRequest, res: Response) => {
     const userId = req.user?.userId;
@@ -47,20 +48,24 @@ export const sendTestPush = asyncHandler(async (req: AuthRequest, res: Response)
         body: body || "Push alerts and backend notifications are operational.",
         category: 'SYSTEM',
         eventType: 'TEST_PUSH',
-        priority: 'URGENT',
+        priority: 'HIGH',
+        bypassQuietHours: true,
         data: { link: '/inbox-notifications', source: 'test_push' },
         awaitPush: true,
     });
 
+    const fbStatus = getFirebaseStatus();
+    const fcmResult = result?.fcmResult || null;
+
     res.status(200).json(new ApiResponse(200, {
         notificationId: result?.id || null,
-        firebaseConfigured: Boolean(result?.fcmResult?.firebaseConfigured),
-        firebaseProjectId: result?.fcmResult?.firebaseProjectId || null,
-        activeDeviceTokens: Number(result?.fcmResult?.activeDeviceTokens || 0),
-        fcmSent: Number(result?.fcmResult?.sent || 0),
-        fcmFailed: Number(result?.fcmResult?.failed || 0),
-        errors: Array.isArray(result?.fcmResult?.errors) ? result.fcmResult.errors : [],
-        reason: result?.fcmResult?.reason || null,
+        firebaseConfigured: fcmResult ? Boolean(fcmResult.firebaseConfigured) : fbStatus.configured,
+        firebaseProjectId: fcmResult?.firebaseProjectId || fbStatus.projectId || null,
+        activeDeviceTokens: Number(fcmResult?.activeDeviceTokens || 0),
+        fcmSent: Number(fcmResult?.sent || 0),
+        fcmFailed: Number(fcmResult?.failed || 0),
+        errors: Array.isArray(fcmResult?.errors) ? fcmResult.errors : [],
+        reason: fcmResult?.reason || (!result ? 'notification_create_failed' : fbStatus.initError || null),
     }, "Push notification processed"));
 });
 

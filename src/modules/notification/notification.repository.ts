@@ -1,32 +1,70 @@
+import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
+const VALID_NOTIFICATION_CATEGORIES = new Set([
+    'ORDER',
+    'DELIVERY',
+    'PRESCRIPTION',
+    'APPOINTMENT',
+    'QUEUE',
+    'PAYMENT',
+    'WALLET',
+    'REFERRAL',
+    'SUPPORT',
+    'SECURITY',
+    'PHARMACY',
+    'SYSTEM',
+]);
+
+export const normalizeNotificationCategory = (category: any) => {
+    const upper = String(category || 'SYSTEM').trim().toUpperCase();
+    return VALID_NOTIFICATION_CATEGORIES.has(upper) ? upper : 'SYSTEM';
+};
+
+export const normalizeNotificationPriority = (priority: any) => {
+    const upper = String(priority || 'NORMAL').trim().toUpperCase();
+    return upper === 'HIGH' || upper === 'URGENT' ? 'HIGH' : 'NORMAL';
+};
+
 export const saveOrUpdateDeviceToken = async (userId: string, fcmToken: string, deviceType: any, deviceId?: string) => {
     const normalizedToken = String(fcmToken || '').trim();
+    const cleanedDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const resolvedDeviceId =
+        cleanedDeviceId ||
+        `fcm_${crypto.createHash('sha256').update(normalizedToken).digest('hex').slice(0, 24)}`;
     const now = new Date();
 
-    // Upsert strictly by unique token so switching accounts/profiles on the same device
-    // transfers token ownership cleanly and reactivates previously invalidated tokens.
-    return await prisma.deviceToken.upsert({
-        where: { token: normalizedToken },
-        update: {
-            userId,
-            platform: deviceType,
-            ...(deviceId !== undefined ? { deviceId } : {}),
-            isActive: true,
-            invalidatedAt: null,
-            invalidReason: null,
-            lastSeenAt: now,
-        },
-        create: {
-            userId,
-            token: normalizedToken,
-            platform: deviceType,
-            deviceId: deviceId || "",
-            isActive: true,
-            lastSeenAt: now,
-        },
+    // Atomic upsert respecting BOTH unique constraints: token @unique and @@unique([userId, deviceId]).
+    // Handles account switching on the same device AND FCM token rotation on the same deviceId without P2002 crashes.
+    return await prisma.$transaction(async (tx) => {
+        await tx.deviceToken.deleteMany({
+            where: {
+                token: normalizedToken,
+                NOT: { AND: [{ userId }, { deviceId: resolvedDeviceId }] },
+            },
+        });
+
+        return await tx.deviceToken.upsert({
+            where: { userId_deviceId: { userId, deviceId: resolvedDeviceId } },
+            update: {
+                token: normalizedToken,
+                platform: deviceType,
+                isActive: true,
+                invalidatedAt: null,
+                invalidReason: null,
+                lastSeenAt: now,
+            },
+            create: {
+                userId,
+                token: normalizedToken,
+                platform: deviceType,
+                deviceId: resolvedDeviceId,
+                isActive: true,
+                lastSeenAt: now,
+            },
+        });
     });
 };
 
@@ -180,12 +218,12 @@ export const createInAppNotification = async (data: {
         data: {
             userId: data.userId,
             doctorId: data.doctorId,
-            category: data.category || 'SYSTEM',
+            category: normalizeNotificationCategory(data.category) as any,
             eventType: data.eventType || 'IN_APP_MESSAGE',
             title: data.title,
             body: data.body,
             data: data.data || {},
-            priority: data.priority || 'NORMAL',
+            priority: normalizeNotificationPriority(data.priority) as any,
             dedupeKey,
         }
     });

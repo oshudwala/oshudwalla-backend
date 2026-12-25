@@ -265,6 +265,7 @@ export const sendFcmToUser = async (
     category?: string;
     eventType?: string;
     priority?: string;
+    bypassQuietHours?: boolean;
     data?: Record<string, any>;
   }
 ) => {
@@ -334,6 +335,7 @@ export const sendFcmToUser = async (
       };
     }
     if (
+      !payload.bypassQuietHours &&
       payload.priority !== 'URGENT' &&
       globalSetting &&
       isInsideQuietHours(

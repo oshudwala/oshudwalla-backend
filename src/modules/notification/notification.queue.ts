@@ -12,6 +12,7 @@ export interface NotificationPayload {
   category?: any;
   eventType?: string;
   priority?: any;
+  bypassQuietHours?: boolean;
   awaitPush?: boolean;
 }
 
@@ -34,41 +35,45 @@ export const enqueueNotification = async (payload: NotificationPayload) => {
     emitToUser(payload.userId, 'new_notification', saved);
     console.log(`🔔 [Notification] Sent to user:${payload.userId} | ${payload.title}`);
 
-    // 3. Background Web Push (works when Chrome is closed) + Mobile FCM Push
+    // 3. Dispatch Web Push & Mobile FCM Push concurrently so slow/failing WebPush never delays or blocks FCM
     const dispatchPush = async () => {
-      try {
-        await sendWebPushToUser(payload.userId, {
-          title: payload.title,
-          body: payload.body,
-          tag: saved.id,
-          url: payload.data?.link || '/',
-          data: {
-            notificationId: saved.id,
-            category: saved.category,
-            eventType: saved.eventType,
-            ...(payload.data || {}),
-          },
-        });
-      } catch (err) {
+      const webPushPromise = sendWebPushToUser(payload.userId, {
+        title: payload.title,
+        body: payload.body,
+        tag: saved.id,
+        url: payload.data?.link || '/',
+        data: {
+          notificationId: saved.id,
+          category: saved.category,
+          eventType: saved.eventType,
+          ...(payload.data || {}),
+        },
+      }).catch((err) => {
         console.warn('WebPush background warning:', err);
-      }
+        return { sent: 0, total: 0 };
+      });
 
-      try {
-        return await sendFcmToUser(payload.userId, {
-          title: payload.title,
-          body: payload.body,
-          category: String(saved.category || 'ORDER'),
-          eventType: String(saved.eventType || 'ORDER_UPDATE'),
-          priority: String(saved.priority || 'NORMAL'),
-          data: {
-            notificationId: saved.id,
-            ...(payload.data || {}),
-          },
-        });
-      } catch (err) {
+      const fcmPromise = sendFcmToUser(payload.userId, {
+        title: payload.title,
+        body: payload.body,
+        category: String(saved.category || 'ORDER'),
+        eventType: String(saved.eventType || 'ORDER_UPDATE'),
+        priority: String(saved.priority || 'NORMAL'),
+        bypassQuietHours: Boolean(payload.bypassQuietHours || String(payload.priority || '').toUpperCase() === 'URGENT'),
+        data: {
+          notificationId: saved.id,
+          ...(payload.data || {}),
+        },
+      }).catch((err) => {
         console.warn('FCM background push warning:', err);
-        return { sent: 0, total: 0, firebaseConfigured: false, activeDeviceTokens: 0, reason: 'fcm_exception' };
+        return { sent: 0, failed: 0, total: 0, errors: ['fcm_exception'], firebaseConfigured: false, firebaseProjectId: null, activeDeviceTokens: 0, reason: 'fcm_exception' };
+      });
+
+      const [, fcmSettled] = await Promise.allSettled([webPushPromise, fcmPromise]);
+      if (fcmSettled.status === 'fulfilled') {
+        return fcmSettled.value;
       }
+      return { sent: 0, failed: 0, total: 0, errors: ['fcm_exception'], firebaseConfigured: false, firebaseProjectId: null, activeDeviceTokens: 0, reason: 'fcm_exception' };
     };
 
     if (payload.awaitPush) {

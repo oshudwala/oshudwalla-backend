@@ -11,6 +11,7 @@ export interface NotificationJobPayload {
   category?: any;
   eventType?: string;
   priority?: any;
+  bypassQuietHours?: boolean;
 }
 
 /**
@@ -38,32 +39,33 @@ export const processNotificationJob = async (payload: NotificationJobPayload) =>
   // 2. Real-time WebSocket push (Web & Live App)
   emitToUser(userId, 'new_notification', saved);
 
-  // 3. Background Web Push (works when Chrome is closed)
-  await sendWebPushToUser(userId, {
-    title,
-    body,
-    tag: saved.id,
-    url: data?.link || '/',
-    data: {
-      notificationId: saved.id,
-      category: saved.category,
-      eventType: saved.eventType,
-      ...(data || {}),
-    },
-  });
-
-  // 4. Mobile FCM push
-  await sendFcmToUser(userId, {
-    title,
-    body,
-    category: String(saved.category || 'SYSTEM'),
-    eventType: String(saved.eventType || 'PUSH_NOTIFICATION'),
-    priority: String(saved.priority || 'NORMAL'),
-    data: {
-      notificationId: saved.id,
-      ...(data || {}),
-    },
-  });
+  // 3. Dispatch Web Push & Mobile FCM push concurrently so errors/latency in one never block the other
+  await Promise.allSettled([
+    sendWebPushToUser(userId, {
+      title,
+      body,
+      tag: saved.id,
+      url: data?.link || '/',
+      data: {
+        notificationId: saved.id,
+        category: saved.category,
+        eventType: saved.eventType,
+        ...(data || {}),
+      },
+    }),
+    sendFcmToUser(userId, {
+      title,
+      body,
+      category: String(saved.category || 'SYSTEM'),
+      eventType: String(saved.eventType || 'PUSH_NOTIFICATION'),
+      priority: String(saved.priority || 'NORMAL'),
+      bypassQuietHours: Boolean(payload.bypassQuietHours || String(priority || '').toUpperCase() === 'URGENT'),
+      data: {
+        notificationId: saved.id,
+        ...(data || {}),
+      },
+    }),
+  ]);
 
   return {
     status: 'sent',
