@@ -1,7 +1,5 @@
 import crypto from 'crypto';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prisma } from '../../config/prisma';
 
 const VALID_NOTIFICATION_CATEGORIES = new Set([
     'ORDER',

@@ -255,7 +255,6 @@ export const sendFcmPush = async (
           priority: 'high',
           ttl: 86400 * 1000,
           notification: {
-            sound: 'default',
             defaultSound: true,
             defaultVibrateTimings: true,
             defaultLightSettings: true,
